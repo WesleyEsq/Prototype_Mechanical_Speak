@@ -1,0 +1,33 @@
+# AGENTS.md — Mechanical_Speak
+
+Operational rules for AI agents and contributors working in this repository.
+
+## 1. Source of Truth
+- Read `doc/srs.md` before planning or implementing any feature; reference stable `REQ-xx` / `NFR-xx` IDs in plans and tests.
+- Load linked docs in `doc/` on demand once created. Do not silently resolve items in `doc/srs.md` §6 (Open Questions)—ask or document an explicit decision first.
+- Keep `doc/srs.md` slim; put detailed schemas, DSP math, and API specs in their dedicated `doc/*.md` files and remove `*(planned)*` in §7 when created.
+
+## 2. Architecture Boundaries
+- **Core `engine` crate:** Pure Rust only. No GUI (Tauri), HTTP, Opus encoder, or offline voice-fitting dependencies.
+- **Hot synthesis loop:** Zero heap allocations inside per-frame rendering (`render_frame(&mut [f32])`); clamp DSP coefficients to prevent `NaN`/`Inf` blowups.
+- **Separate `fitter` crate:** All corpus parsing (`oto.ini`, `TextGrid`, WAV), FFT/LPC extraction, and optimization live outside `engine` so SBC runtime binaries stay minimal.
+- **Opus isolation:** Keep Opus encoding in the HTTP `server` crate (or a dedicated audio-codec wrapper), never inside `engine`.
+- **Data hygiene:** Never commit raw voicebank recordings or external corpora. Keep local training assets strictly inside git-ignored `artifacts/`.
+
+## 3. Backend TDD Workflow (Mandatory)
+All Rust backend crates (`engine`, `fitter`, `server`) follow **Red -> Green -> Refactor**:
+1. **Red:** Write failing unit or invariant tests specifying the contract *before* writing implementation code.
+2. **Green:** Write the minimal implementation to make the new tests pass without breaking existing tests.
+3. **Refactor:** Clean up while keeping the suite green.
+
+### What to Test
+- **Deterministic logic (classic unit tests):** text normalization, `en`/`ja`/`es` G2P mappings, prosody scheduling, model binary serialization/versioning, label parsers, Ogg Opus page framing, and HTTP routes.
+- **DSP & synthesis (invariant tests, NOT raw float snapshots):**
+  - *Filter stability:* fuzz extreme `F0–F4`, bandwidths, and abrupt transitions -> zero `NaN`/`Inf`, bounded peak amplitude, clean decay to silence.
+  - *Chunk continuity:* rendering `N` consecutive `20 ms` frames equals rendering one contiguous buffer (no clicks or phase resets).
+  - *Acoustic targets:* synthesized canonical vowels place spectral peaks within tolerance of target `F1`/`F2` and `F0`.
+- **Voice fitting (synthetic round-trip tests):** synthesize audio from known ground-truth parameters -> run fitter -> assert parameter recovery within tolerance. CI and `cargo test` must pass **100% offline with `artifacts/` absent**.
+
+## 4. Verification Before Finishing
+- Run `cargo test --workspace` and ensure all tests pass before marking backend work complete.
+- Never bypass failing tests, lower tolerances without documenting why, or add `unwrap()`/`expect()` on untrusted runtime inputs in library crates.
