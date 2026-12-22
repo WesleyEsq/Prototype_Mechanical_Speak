@@ -394,3 +394,42 @@ fn formant_f2_presence_is_clear_and_unmuffled_on_neutral_voice() {
         "F2/F3 intelligibility band (1..3.5 kHz) is too muffled relative to 0..1 kHz: {presence_db:.2} dB"
     );
 }
+
+#[test]
+fn speaker_prosody_style_widens_expressive_pitch_range() {
+    let mut flat_model = VoiceModel::from_json_str(STARTER_MODEL_JSON).expect("starter");
+    flat_model.speaker.prosody.pitch_range_scale = 0.4;
+    flat_model.speaker.prosody.smooth_passes = 3;
+
+    let mut lively_model = flat_model.clone();
+    lively_model.speaker.prosody.pitch_range_scale = 1.8;
+    lively_model.speaker.prosody.stress_boost_st = 2.4;
+    lively_model.speaker.prosody.smooth_passes = 1;
+
+    let tokens = text_to_tokens("Really? Mechanical speech sounds alive today!", Language::En)
+        .expect("tokens");
+    let p_flat = ProsodyParams::from_speaker(&flat_model.speaker);
+    let p_live = ProsodyParams::from_speaker(&lively_model.speaker);
+
+    let ev_flat = plan_prosody(&tokens, &flat_model, &p_flat);
+    let ev_live = plan_prosody(&tokens, &lively_model, &p_live);
+
+    let span_st = |evs: &[ms_engine::PhoneEvent]| -> f32 {
+        let mut lo = f32::INFINITY;
+        let mut hi = 0.0_f32;
+        for e in evs {
+            if e.phone != PhoneId::SIL {
+                lo = lo.min(e.f0_hz);
+                hi = hi.max(e.f0_hz);
+            }
+        }
+        12.0 * (hi / lo.max(1.0)).log2()
+    };
+
+    assert!(
+        span_st(&ev_live) > span_st(&ev_flat) * 2.5,
+        "expected lively speaker prosody to widen F0 span > 2.5x (live={:.2} st vs flat={:.2} st)",
+        span_st(&ev_live),
+        span_st(&ev_flat)
+    );
+}

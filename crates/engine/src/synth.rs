@@ -6,13 +6,15 @@ use std::sync::Arc;
 use crate::dsp::{
     enforce_lsp_stability, lsp_to_lpc_and_parcor_at_rate, prepare_postfilter, soft_limit,
     warp_lsp_formants, DcBlocker, DeemphFilter, FiveBandBank, LatticeFilter, MetallicStage,
-    PitchQuantizer, PostFilter, VoicedSource, Xorshift32,
+    PitchQuantizer, PostFilter, SourceParams, VoicedSource, Xorshift32,
 };
 use crate::error::EngineError;
-use crate::model::{PhoneId, ProsodyParams, VoiceModel, APERIODICITY_BANDS, MAX_LSP_ORDER};
+use crate::model::{
+    PhoneId, PhoneManner, ProsodyParams, VoiceModel, APERIODICITY_BANDS, MAX_LSP_ORDER,
+};
 
 /// Perceptual frequency weighting of runtime `breathiness` across the 5 Bark/ERB bands.
-const BREATH_WEIGHTS: [f32; APERIODICITY_BANDS] = [0.02, 0.14, 0.45, 0.78, 0.95];
+const BREATH_WEIGHTS: [f32; APERIODICITY_BANDS] = [0.01, 0.08, 0.30, 0.62, 0.82];
 
 /// Timed phoneme target passed into `UtteranceStream`.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -43,6 +45,7 @@ struct ResolvedEvent {
     is_fricative: bool,
     is_trill: bool,
     is_tap: bool,
+    vowel_attack: bool,
 }
 
 /// Stateful mono `f32` PCM pull stream (`20 ms` frames, zero heap allocs in `render_frame`).
@@ -183,10 +186,24 @@ impl UtteranceStream {
                 10.0_f32.powf(resolved_phone.gain_db / 20.0) * ev_gain * 0.10 * params.volume
             };
 
+            let ap_floor = if resolved_phone.is_voiced && !is_silence {
+                model.speaker.voiced_ap_floor.clamp(0.0, 0.25)
+            } else {
+                0.0
+            };
             let mut ap = resolved_phone.aperiodicity;
             for b in 0..APERIODICITY_BANDS {
-                ap[b] = (ap[b] + params.breathiness * BREATH_WEIGHTS[b]).clamp(0.0, 1.0);
+                ap[b] = (ap[b].max(ap_floor) + params.breathiness * BREATH_WEIGHTS[b])
+                    .clamp(0.0, 1.0);
             }
+
+            let is_vowel = matches!(ev.phone.manner(), PhoneManner::Vowel | PhoneManner::Diphthong);
+            let prev_is_vowel = idx > 0
+                && matches!(
+                    events[idx - 1].phone.manner(),
+                    PhoneManner::Vowel | PhoneManner::Diphthong
+                );
+            let vowel_attack = is_vowel && !prev_is_vowel;
 
             let burst_frac = if dur_ms > 1.0 && resolved_phone.burst_duration_ms > 0.0 {
                 (resolved_phone.burst_duration_ms / dur_ms).clamp(0.08, 0.38)
@@ -213,6 +230,7 @@ impl UtteranceStream {
                 is_fricative: resolved_phone.is_fricative,
                 is_trill: resolved_phone.is_trill,
                 is_tap: ev.phone.as_symbol() == "4",
+                vowel_attack,
             });
         }
 
@@ -337,9 +355,16 @@ impl UtteranceStream {
         let metallic_res = self.params.metallic_resonance;
         let comb_gain = self.model.speaker.metallic_comb_gain;
         let comb_detune = self.model.speaker.metallic_comb_detune;
+        let comb_harmonic = self.model.speaker.metallic_comb_harmonic;
+        let comb_damp = self.model.speaker.metallic_comb_damp;
         let chassis_mix = self.model.speaker.chassis_mix;
-        let metallic_mix = (self.model.speaker.metallic_source_mix * 0.65
-            + 0.70 * metallic_res * (1.0 - 0.35 * self.params.breathiness))
+        let source_params = SourceParams {
+            open_quotient: self.model.speaker.glottal_open_quotient,
+            harmonic_tilt: self.model.speaker.harmonic_tilt,
+            odd_even_balance: self.model.speaker.odd_even_balance,
+        };
+        let metallic_mix = (self.model.speaker.metallic_source_mix * 0.72
+            + 0.65 * metallic_res * (1.0 - 0.30 * self.params.breathiness))
             .clamp(0.0, 1.0);
         let jitter = self.params.jitter;
         let shimmer = self.params.shimmer;
@@ -369,13 +394,14 @@ impl UtteranceStream {
             let pf_inv_g_den =
                 self.pf_inv_g_den_prev + (self.pf_inv_g_den_curr - self.pf_inv_g_den_prev) * t;
 
-            let periodic = self.voiced.next_sample_modulated(
+            let periodic = self.voiced.next_sample_modulated_shaped(
                 f0,
                 fs,
                 metallic_mix,
                 jitter,
                 shimmer,
                 &mut self.jitter_rng,
+                source_params,
             );
             let noise = self.rng.next_unit_noise();
 
@@ -400,11 +426,13 @@ impl UtteranceStream {
                 pf_inv_g_den,
                 clarity,
             );
-            let metal = self.metallic.process(
+            let metal = self.metallic.process_tuned(
                 post,
                 f0,
                 comb_gain,
                 comb_detune,
+                comb_harmonic,
+                comb_damp,
                 chassis_mix,
                 metallic_res,
                 voiced_gate,
@@ -557,6 +585,21 @@ impl UtteranceStream {
             smooth = 0.04;
         }
 
+        // Speaker vowel-onset transient bite & pitch scoop for livelier articulation.
+        let mut target_f0_hz = ev.f0_hz;
+        if ev.vowel_attack && !ev.is_silence {
+            let rel_ms = (rel_samples as f32) * 1000.0 / (self.model.sample_rate as f32);
+            let bite = self.model.speaker.prosody.attack_bite.clamp(0.0, 1.0);
+            if bite > 0.0 && rel_ms < 50.0 {
+                target_gain *= 1.0 + 0.55 * bite * (-rel_ms / 13.0).exp();
+            }
+            let scoop_st = self.model.speaker.prosody.onset_scoop_st.clamp(-3.0, 2.0);
+            if scoop_st.abs() > 0.01 && rel_ms < 60.0 {
+                let delta_st = scoop_st * (-rel_ms / 16.0).exp();
+                target_f0_hz = (ev.f0_hz * 2.0_f32.powf(delta_st / 12.0)).clamp(50.0, 1_200.0);
+            }
+        }
+
         for i in 0..self.lsp_order {
             self.cur_lsp[i] += smooth * (target_lsp[i] - self.cur_lsp[i]);
         }
@@ -584,7 +627,9 @@ impl UtteranceStream {
         self.ap_curr = target_ap;
 
         // Quantize continuous pitch in log-frequency, then layer vibrato LFO (+/- 1 semitone).
-        let f0_q = self.pitch_quantizer.process(ev.f0_hz, self.params.pitch_quantize);
+        let f0_q = self
+            .pitch_quantizer
+            .process(target_f0_hz, self.params.pitch_quantize);
         let vib_mult = if self.params.vibrato_depth > 0.0 {
             let t_sec = (self.rendered_samples as f32) / (self.model.sample_rate as f32);
             let vib_semi = self.params.vibrato_depth

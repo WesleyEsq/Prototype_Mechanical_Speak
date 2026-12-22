@@ -21,6 +21,7 @@ pub struct FitConfig {
     pub voice_id: String,
     pub display_name: String,
     pub preemph: f32,
+    pub lsp_order: Option<usize>,
 }
 
 impl Default for FitConfig {
@@ -29,6 +30,7 @@ impl Default for FitConfig {
             voice_id: "fitted_voice_v1".to_owned(),
             display_name: "Fitted Voice v1".to_owned(),
             preemph: analyze::DEFAULT_PREEMPH,
+            lsp_order: None,
         }
     }
 }
@@ -63,7 +65,7 @@ pub fn run_all_stages(
     align::run_stage2(project_dir)?;
 
     check_cancelled(cancel)?;
-    analyze::run_stage3_with_preemph(project_dir, config.preemph)?;
+    analyze::run_stage3_with_options(project_dir, config.preemph, config.lsp_order)?;
 
     check_cancelled(cancel)?;
     let s4 = fit::run_stage4(project_dir, &config.voice_id, &config.display_name)?;

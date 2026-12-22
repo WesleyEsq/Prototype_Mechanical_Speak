@@ -978,3 +978,183 @@ fn metallic_comb_reinforces_integer_harmonics_without_inharmonic_subharmonics() 
         "expected clean harmonic purity (> 24 dB over 4.5/7.5*F0), got {hnr_comb_db:.2} dB"
     );
 }
+
+#[test]
+fn voiced_source_character_controls_shape_harmonics_and_brightness() {
+    use ms_engine::dsp::{SourceParams, VoicedSource};
+
+    let sr = 24_000.0_f32;
+    let f0 = 250.0_f32; // exact 96-sample period
+    let render = |sp: SourceParams| -> Vec<f32> {
+        let mut src = VoicedSource::with_sample_rate(24_000);
+        let mut buf = Vec::with_capacity(9600);
+        for _ in 0..9600 {
+            buf.push(src.next_sample_shaped(f0, sr, 1.0, sp));
+        }
+        buf[1824..5472].to_vec() // 38 exact periods
+    };
+    let dft_power = |sig: &[f32], hz: f32| -> f32 {
+        let w = 2.0 * PI * hz / sr;
+        let (mut re, mut im) = (0.0_f64, 0.0_f64);
+        for (i, &x) in sig.iter().enumerate() {
+            let ang = (w * i as f32) as f64;
+            re += (x as f64) * ang.cos();
+            im -= (x as f64) * ang.sin();
+        }
+        ((re * re + im * im) / (sig.len() as f64)) as f32
+    };
+
+    let saw = render(SourceParams {
+        open_quotient: 0.50,
+        harmonic_tilt: 0.0,
+        odd_even_balance: 0.0,
+    });
+    let hollow = render(SourceParams {
+        open_quotient: 0.50,
+        harmonic_tilt: 0.0,
+        odd_even_balance: 0.85,
+    });
+    let odd_even_ratio_db = |sig: &[f32]| -> f32 {
+        let odd = dft_power(sig, 3.0 * f0) + dft_power(sig, 5.0 * f0) + dft_power(sig, 7.0 * f0);
+        let even = dft_power(sig, 4.0 * f0) + dft_power(sig, 6.0 * f0) + dft_power(sig, 8.0 * f0);
+        10.0 * (odd / even.max(1e-12)).log10()
+    };
+    let oe_delta = odd_even_ratio_db(&hollow) - odd_even_ratio_db(&saw);
+    assert!(
+        oe_delta > 6.0,
+        "expected odd_even_balance=0.85 to boost odd/even ratio by > 6 dB, got {oe_delta:.2} dB"
+    );
+
+    let warm = render(SourceParams {
+        open_quotient: 0.72,
+        harmonic_tilt: -0.75,
+        odd_even_balance: 0.0,
+    });
+    let razor = render(SourceParams {
+        open_quotient: 0.25,
+        harmonic_tilt: 0.80,
+        odd_even_balance: 0.0,
+    });
+    let brightness_db = |sig: &[f32]| -> f32 {
+        let lo = band_power(sig, sr, 400.0, 1800.0) / 1400.0;
+        let hi = band_power(sig, sr, 3500.0, 9000.0) / 5500.0;
+        10.0 * (hi / lo.max(1e-12)).log10()
+    };
+    let bright_delta = brightness_db(&razor) - brightness_db(&warm);
+    assert!(
+        bright_delta > 4.0,
+        "expected razor pressed source to be > 4 dB brighter in 3.5..9 kHz than warm, got {bright_delta:.2} dB"
+    );
+}
+
+#[test]
+fn metallic_stage_supports_full_harmonic_mode_and_bright_undamped_ring() {
+    let sr = 24_000_u32;
+    let f0 = 250.0_f32;
+    let run_comb = |harmonic: f32, damp: f32| -> Vec<f32> {
+        let mut stage = MetallicStage::new(sr, [1800.0, 3900.0], [70.0, 100.0]);
+        let mut src = ms_engine::dsp::VoicedSource::with_sample_rate(sr);
+        let mut out = Vec::with_capacity(9600);
+        for _ in 0..9600 {
+            let x = src.next_sample(f0, sr as f32, 1.0) * 0.25;
+            out.push(stage.process_tuned(x, f0, 0.72, 1.0, harmonic, damp, 0.0, 0.90, 1.0));
+        }
+        out[2400..].to_vec()
+    };
+
+    let odd_even_even_comb = run_comb(2.0, 0.25);
+    let full_comb = run_comb(1.0, 0.25);
+    let bright_comb = run_comb(2.0, 0.02);
+    let damped_comb = run_comb(2.0, 0.80);
+
+    let odd_energy = |sig: &[f32]| -> f32 {
+        band_power(sig, sr as f32, 1180.0, 1320.0) + band_power(sig, sr as f32, 1680.0, 1820.0)
+    };
+    assert!(
+        odd_energy(&full_comb) > odd_energy(&odd_even_even_comb) * 1.25,
+        "comb_harmonic=1.0 should reinforce odd harmonics (5*F0, 7*F0) above 2.0 mode"
+    );
+
+    let hi_bright = band_power(&bright_comb, sr as f32, 4500.0, 10_000.0);
+    let hi_damped = band_power(&damped_comb, sr as f32, 4500.0, 10_000.0);
+    assert!(
+        hi_bright > hi_damped * 1.15,
+        "lower comb_damp should retain brighter 4.5..10 kHz energy (bright={hi_bright:.5} vs damped={hi_damped:.5})"
+    );
+}
+
+#[test]
+fn vowel_onset_attack_bite_creates_crisper_initial_punch() {
+    let mut flat_model = VoiceModel::from_json_str(STARTER_MODEL_JSON).expect("starter");
+    flat_model.speaker.prosody.attack_bite = 0.0;
+    let mut bite_model = flat_model.clone();
+    bite_model.speaker.prosody.attack_bite = 0.90;
+
+    let render = |m: VoiceModel| -> Vec<f32> {
+        let arc = Arc::new(m);
+        let mut p = ProsodyParams::from_speaker(&arc.speaker);
+        p.breathiness = 0.0;
+        p.jitter = 0.0;
+        p.shimmer = 0.0;
+        let evs = vec![
+            PhoneEvent {
+                phone: PhoneId::SIL,
+                duration_ms: 40.0,
+                f0_hz: 260.0,
+                gain_scale: 1.0,
+            },
+            PhoneEvent {
+                phone: PhoneId::from_symbol("a").unwrap(),
+                duration_ms: 220.0,
+                f0_hz: 260.0,
+                gain_scale: 1.0,
+            },
+        ];
+        let mut stream = UtteranceStream::new(arc, evs, p).expect("stream");
+        let mut pcm = Vec::new();
+        let mut frame = [0.0_f32; 480];
+        while !stream.is_finished() {
+            let n = stream.render_frame(&mut frame);
+            pcm.extend_from_slice(&frame[..n]);
+        }
+        pcm
+    };
+
+    let rms_of = |s: &[f32]| -> f32 {
+        (s.iter().map(|&x| x * x).sum::<f32>() / s.len().max(1) as f32).sqrt()
+    };
+
+    let flat = render(flat_model);
+    let bite = render(bite_model);
+    // Vowel starts at sample 960 (40 ms); compare onset [960..1440] vs steady [3600..5040].
+    let flat_ratio = rms_of(&flat[960..1440]) / rms_of(&flat[3600..5040]).max(1e-6);
+    let bite_ratio = rms_of(&bite[960..1440]) / rms_of(&bite[3600..5040]).max(1e-6);
+    assert!(
+        bite_ratio > flat_ratio * 1.15,
+        "expected attack_bite=0.90 to boost vowel onset ratio over 0.0 ({bite_ratio:.3} vs {flat_ratio:.3})"
+    );
+}
+
+#[test]
+fn speaker_extended_fields_round_trip_and_validate() {
+    let mut model = VoiceModel::from_json_str(STARTER_MODEL_JSON).expect("starter legacy loads");
+    model.speaker.metallic_comb_harmonic = 1.0;
+    model.speaker.metallic_comb_damp = 0.08;
+    model.speaker.harmonic_tilt = 0.45;
+    model.speaker.odd_even_balance = 0.30;
+    model.speaker.voiced_ap_floor = 0.0;
+    model.speaker.prosody.pitch_range_scale = 1.4;
+    model.speaker.prosody.attack_bite = 0.55;
+    model.speaker.prosody.smooth_passes = 1;
+
+    let json = model.to_json_pretty().expect("serialize");
+    let reloaded = VoiceModel::from_json_str(&json).expect("reload");
+    assert_eq!(reloaded.speaker.metallic_comb_harmonic, 1.0);
+    assert_eq!(reloaded.speaker.harmonic_tilt, 0.45);
+    assert_eq!(reloaded.speaker.prosody.pitch_range_scale, 1.4);
+    assert_eq!(reloaded.speaker.prosody.smooth_passes, 1);
+
+    let mut bad = model;
+    bad.speaker.harmonic_tilt = f32::NAN;
+    assert!(matches!(bad.validate(), Err(EngineError::InvalidModel(_))));
+}

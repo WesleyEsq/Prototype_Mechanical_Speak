@@ -686,6 +686,56 @@ def cmd_sweep(args: argparse.Namespace) -> int:
     return 0
 
 
+def _harmonic_trough_db(samples: np.ndarray, fs: int) -> tuple[float, float, float]:
+    win = np.hanning(len(samples))
+    nfft = 16384 if len(samples) < 16384 else 1 << int(np.ceil(np.log2(len(samples))))
+    spec = np.abs(np.fft.rfft(samples * win, n=nfft))
+    freqs = np.fft.rfftfreq(nfft, 1.0 / fs)
+    mf0 = (freqs >= 120.0) & (freqs <= 500.0)
+    f0 = float(freqs[mf0][int(np.argmax(spec[mf0]))]) if np.any(mf0) else 240.0
+    peaks, troughs = [], []
+    for h in range(4, 16):
+        fh = h * f0
+        if fh > 4500.0:
+            break
+        mp = (freqs >= fh - 25.0) & (freqs <= fh + 25.0)
+        mt = (freqs >= fh + f0 * 0.35) & (freqs <= fh + f0 * 0.65)
+        if np.any(mp) and np.any(mt):
+            peaks.append(float(np.max(spec[mp])))
+            troughs.append(float(np.mean(spec[mt])))
+    hnr_db = 20.0 * math.log10((float(np.mean(peaks)) + 1e-12) / (float(np.mean(troughs)) + 1e-12)) if peaks else 0.0
+    rms = float(np.sqrt(np.mean(samples ** 2))) + 1e-12
+    crest_db = 20.0 * math.log10(float(np.max(np.abs(samples))) / rms)
+    m_all = freqs <= 12000.0
+    centroid = float(np.sum(freqs[m_all] * spec[m_all]) / (np.sum(spec[m_all]) + 1e-12))
+    return hnr_db, crest_db, centroid
+
+
+def cmd_match(args: argparse.Namespace) -> int:
+    ref_x, ref_fs = load_wav(Path(args.ref_wav))
+    syn_x, syn_fs = load_wav(Path(args.syn_wav))
+    r0, r1 = parse_window_ms(args.ref_window, ref_fs, len(ref_x))
+    s0, s1 = parse_window_ms(args.syn_window, syn_fs, len(syn_x))
+    ref_seg = ref_x[r0:r1]
+    syn_seg = syn_x[s0:s1]
+
+    r_hnr, r_crest, r_cent = _harmonic_trough_db(ref_seg, ref_fs)
+    s_hnr, s_crest, s_cent = _harmonic_trough_db(syn_seg, syn_fs)
+
+    r_m = analyze_audio(ref_x, ref_fs, args.ref_window)
+    s_m = analyze_audio(syn_x, syn_fs, args.syn_window)
+
+    print(f"REF: {args.ref_wav} | SYNT: {args.syn_wav}")
+    print(f"  harm/trough(1-4.5k): ref={r_hnr:5.1f} dB | synt={s_hnr:5.1f} dB | delta={s_hnr - r_hnr:+5.1f} dB")
+    print(f"  centroid           : ref={r_cent:6.0f} Hz | synt={s_cent:6.0f} Hz | delta={s_cent - r_cent:+6.0f} Hz")
+    print(f"  crest              : ref={r_crest:5.1f} dB | synt={s_crest:5.1f} dB | delta={s_crest - r_crest:+5.1f} dB")
+    print(f"  flat(2.5-8k)       : ref={r_m['spectral_flatness_2p5_8k']:.4f} | synt={s_m['spectral_flatness_2p5_8k']:.4f}")
+    bands = list(r_m["band_db"].keys())
+    deltas = [f"{b}:{s_m['band_db'][b] - r_m['band_db'][b]:+5.1f}dB" for b in bands]
+    print("  5-band delta       : " + "  ".join(deltas))
+    return 0
+
+
 def cmd_slice(args: argparse.Namespace) -> int:
     samples, fs = load_wav(Path(args.wav))
     i0 = max(0, min(len(samples), int(round(args.start_ms * fs / 1000.0))))
@@ -745,6 +795,13 @@ def build_parser() -> argparse.ArgumentParser:
     p_sl.add_argument("--end-ms", type=float, required=True, help="End time in ms")
     p_sl.add_argument("--out", required=True, help="Output WAV path")
     p_sl.set_defaults(func=cmd_slice)
+
+    p_mt = sub.add_parser("match", help="Compare real reference vowel WAV vs synthesized vowel WAV.")
+    p_mt.add_argument("ref_wav", help="Reference WAV path")
+    p_mt.add_argument("syn_wav", help="Synthesized WAV path")
+    p_mt.add_argument("--ref-window", help="Optional reference slice 'start_ms:end_ms'")
+    p_mt.add_argument("--syn-window", help="Optional synthesized slice 'start_ms:end_ms'")
+    p_mt.set_defaults(func=cmd_match)
 
     return p
 

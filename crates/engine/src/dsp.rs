@@ -204,9 +204,9 @@ pub fn lsp_to_lpc_and_parcor_at_rate(
     let mut a_f64 = [0.0_f64; MAX_LSP_ORDER];
     lsp_to_lpc_f64(&lsp[..m], &mut a_f64[..m]);
     let fs = f64::from(sample_rate.max(8_000));
-    // Sample-rate-invariant ~38 Hz minimum pole decay bandwidth (~2x sharper than old 0.992 @ 24k
-    // and ~4x sharper @ 48k, while guaranteeing < -60 dB decay within 90 ms on near-colliding fuzz).
-    let bw_gamma = (-std::f64::consts::PI * 38.0 / fs).exp().clamp(0.990, 0.9980);
+    // Sample-rate-invariant ~34 Hz minimum pole decay bandwidth (sharper formants than legacy
+    // 38 Hz while guaranteeing < -60 dB decay within 100 ms even on near-colliding fuzz clusters).
+    let bw_gamma = (-std::f64::consts::PI * 34.0 / fs).exp().clamp(0.990, 0.9982);
     let mut gamma = bw_gamma;
     for (k, coeff) in a_f64[..m].iter_mut().enumerate() {
         *coeff *= gamma;
@@ -530,16 +530,39 @@ impl Xorshift32 {
     }
 }
 
+/// Per-speaker voiced excitation shaping parameters passed to [`VoicedSource`].
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SourceParams {
+    /// Glottal open quotient / pulse duty cycle in `[0.15, 0.95]` (`0.50` emphasizes odd harmonics).
+    pub open_quotient: f32,
+    /// Source spectral tilt adjustment in `[-1.0, 1.0]` (`> 0` razor-bright buzz, `< 0` warm).
+    pub harmonic_tilt: f32,
+    /// Blend between saw impulse train (`0.0`) and bipolar duty-cycle pulse (`1.0`).
+    pub odd_even_balance: f32,
+}
+
+impl Default for SourceParams {
+    fn default() -> Self {
+        Self {
+            open_quotient: 0.55,
+            harmonic_tilt: 0.0,
+            odd_even_balance: 0.0,
+        }
+    }
+}
+
 /// Bandlimited, flat-PSD, `F0`-RMS-normalized periodic voiced excitation source.
 ///
-/// Uses a differentiated PolyBLEP sawtooth (bandlimited bipolar impulse train)
-/// blended with a gentle glottal shaping pole so voiced energy stays balanced
-/// against white noise across the full `F0` range (`160–520 Hz`).
+/// Blends a differentiated PolyBLEP sawtooth impulse train with a bandlimited bipolar
+/// duty-cycle pulse (controlled by `glottal_open_quotient` and `odd_even_balance`),
+/// plus speaker `harmonic_tilt` and a 3-stage unity-gain all-pass phase disperser.
 #[derive(Debug, Clone)]
 pub struct VoicedSource {
     phase: f32,
     prev_saw: f32,
+    prev_pulse: f32,
     prev_impulse: f32,
+    prev_tilt_in: f32,
     initialized: bool,
     soft_lp: f32,
     cycle_pitch_mult: f32,
@@ -560,7 +583,9 @@ impl VoicedSource {
         Self {
             phase: 0.0,
             prev_saw: 0.0,
+            prev_pulse: 0.0,
             prev_impulse: 0.0,
+            prev_tilt_in: 0.0,
             initialized: false,
             soft_lp: 0.0,
             cycle_pitch_mult: 1.0,
@@ -576,7 +601,27 @@ impl VoicedSource {
     #[inline]
     pub fn next_sample(&mut self, f0_hz: f32, sample_rate: f32, metallic_mix: f32) -> f32 {
         let mut unused_rng = Xorshift32::new(1);
-        self.next_sample_modulated(f0_hz, sample_rate, metallic_mix, 0.0, 0.0, &mut unused_rng)
+        self.next_sample_modulated_shaped(
+            f0_hz,
+            sample_rate,
+            metallic_mix,
+            0.0,
+            0.0,
+            &mut unused_rng,
+            SourceParams::default(),
+        )
+    }
+
+    #[inline]
+    pub fn next_sample_shaped(
+        &mut self,
+        f0_hz: f32,
+        sample_rate: f32,
+        metallic_mix: f32,
+        sp: SourceParams,
+    ) -> f32 {
+        let mut unused_rng = Xorshift32::new(1);
+        self.next_sample_modulated_shaped(f0_hz, sample_rate, metallic_mix, 0.0, 0.0, &mut unused_rng, sp)
     }
 
     /// Generate one periodic sample with deterministic cycle-by-cycle jitter (`<= 1.5%`)
@@ -590,6 +635,30 @@ impl VoicedSource {
         jitter: f32,
         shimmer: f32,
         rng: &mut Xorshift32,
+    ) -> f32 {
+        self.next_sample_modulated_shaped(
+            f0_hz,
+            sample_rate,
+            metallic_mix,
+            jitter,
+            shimmer,
+            rng,
+            SourceParams::default(),
+        )
+    }
+
+    /// Generate one periodic sample with full speaker glottal/harmonic shaping (`REQ-02`, `REQ-03`).
+    #[inline]
+    #[allow(clippy::too_many_arguments)]
+    pub fn next_sample_modulated_shaped(
+        &mut self,
+        f0_hz: f32,
+        sample_rate: f32,
+        metallic_mix: f32,
+        jitter: f32,
+        shimmer: f32,
+        rng: &mut Xorshift32,
+        sp: SourceParams,
     ) -> f32 {
         let f0_eff = (f0_hz * self.cycle_pitch_mult).clamp(40.0, sample_rate * 0.45);
         let dt = (f0_eff / sample_rate).clamp(1e-5, 0.45);
@@ -611,25 +680,69 @@ impl VoicedSource {
             }
         }
 
+        let oq = if sp.open_quotient.is_finite() {
+            sp.open_quotient.clamp(0.15, 0.95)
+        } else {
+            0.55
+        };
+        let oe = if sp.odd_even_balance.is_finite() {
+            sp.odd_even_balance.clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        let ht = if sp.harmonic_tilt.is_finite() {
+            sp.harmonic_tilt.clamp(-1.0, 1.0)
+        } else {
+            0.0
+        };
+
+        // Sawtooth branch (all harmonics equal in derivative) + shifted saw difference
+        // (analytic bandlimited bipolar pulse: |H_k| = 2|sin(pi*k*oq)| -> pure odd at oq=0.5).
         let saw = 2.0 * self.phase - 1.0 - polyblep(self.phase, dt);
+        let mut p2 = self.phase - oq;
+        if p2 < 0.0 {
+            p2 += 1.0;
+        }
+        let saw_shifted = 2.0 * p2 - 1.0 - polyblep(p2, dt);
+        let pulse_wave = (saw - saw_shifted) * 0.707_106_77;
+
         if !self.initialized {
             self.prev_saw = saw;
+            self.prev_pulse = pulse_wave;
             self.initialized = true;
         }
 
-        // First difference of PolyBLEP saw is a bandlimited impulse train; subtle 1-zero HF
-        // compensation undoes the 2-sample PolyBLEP sinc droop so mix=1.0 is truly ruler-flat.
-        let raw_imp = 0.5 * (saw - self.prev_saw) * (sample_rate / f0_eff).sqrt();
+        let scale = 0.5 * (sample_rate / f0_eff).sqrt();
+        let saw_imp = (saw - self.prev_saw) * scale;
+        let pulse_imp = (pulse_wave - self.prev_pulse) * scale;
         self.prev_saw = saw;
+        self.prev_pulse = pulse_wave;
+
+        let raw_imp = (1.0 - oe) * saw_imp + oe * pulse_imp;
         let impulse = raw_imp + 0.14 * (raw_imp - self.prev_impulse);
         self.prev_impulse = flush_subnormal(raw_imp);
 
-        // Glottal brightness control:
-        // metallic_mix=0 -> warm pulse (~2.0 kHz LP), metallic_mix=1 -> 100% flat (alpha=0.0)
-        // so fitted models pair 1-to-1 with DeemphFilter without double high-frequency roll-off.
+        // Combine glottal open quotient (pressed < 0.5 -> brighter, open > 0.5 -> softer)
+        // with explicit speaker harmonic_tilt and runtime metallic_mix.
+        let oq_tilt = ((0.55 - oq) * 0.85).clamp(-0.35, 0.35);
+        let eff_tilt = (ht + oq_tilt).clamp(-1.0, 1.0);
+        let tilted = if eff_tilt > 0.0 {
+            let k = 0.85 * eff_tilt;
+            let boost = impulse + k * (impulse - self.prev_tilt_in);
+            self.prev_tilt_in = flush_subnormal(impulse);
+            boost / (1.0 + 0.45 * k * k).sqrt()
+        } else {
+            self.prev_tilt_in = flush_subnormal(impulse);
+            impulse
+        };
+
+        // Glottal warmth LP only applies when speaker tilt is negative or metallic_mix is low;
+        // bright/metallic voices stay 100% flat (alpha = 0.0) without double roll-off.
         let mix = metallic_mix.clamp(0.0, 1.0);
-        let alpha = (0.58 * (1.0 - mix)).clamp(0.0, 0.58);
-        self.soft_lp = flush_subnormal(alpha * self.soft_lp + (1.0 - alpha) * impulse);
+        let warm_from_tilt = (-eff_tilt).max(0.0) * 0.58;
+        let warm_from_mix = (0.50 * (1.0 - mix)).clamp(0.0, 0.50);
+        let alpha = warm_from_tilt.max(if eff_tilt > 0.15 { 0.0 } else { warm_from_mix }).clamp(0.0, 0.68);
+        self.soft_lp = flush_subnormal(alpha * self.soft_lp + (1.0 - alpha) * tilted);
         let lp_norm = self.soft_lp * ((1.0 + 0.30 * alpha) / (1.0 - 0.30 * alpha)).sqrt();
 
         // All-pass harmonic phase dispersion: exact unity magnitude across 0..Nyquist,
@@ -1028,13 +1141,14 @@ impl PostFilter {
         let y_tilt = y_pole - mu * self.tilt_prev;
         self.tilt_prev = flush_subnormal(y_pole);
 
-        // 4. Smoothed per-sample RMS AGC matching pre-postfilter signal level.
-        self.p_in = flush_subnormal(0.99 * self.p_in + 0.01 * x * x);
-        self.p_out = flush_subnormal(0.99 * self.p_out + 0.01 * y_tilt * y_tilt);
+        // 4. Smoothed per-sample RMS AGC matching pre-postfilter signal level (slower time
+        //    constant preserves consonant-to-vowel punch and vowel onset attack bite).
+        self.p_in = flush_subnormal(0.994 * self.p_in + 0.006 * x * x);
+        self.p_out = flush_subnormal(0.994 * self.p_out + 0.006 * y_tilt * y_tilt);
         let target_gain = ((self.p_in + 1e-7) / (self.p_out + 1e-7))
             .sqrt()
             .clamp(0.25, 4.0);
-        self.agc_gain = 0.96 * self.agc_gain + 0.04 * target_gain;
+        self.agc_gain = 0.988 * self.agc_gain + 0.012 * target_gain;
 
         y_tilt * self.agc_gain
     }
@@ -1143,20 +1257,57 @@ impl MetallicStage {
         metallic_resonance: f32,
         voiced_gate: f32,
     ) -> f32 {
+        self.process_tuned(
+            x,
+            f0_hz,
+            comb_gain,
+            comb_detune,
+            2.0,
+            0.25,
+            chassis_mix,
+            metallic_resonance,
+            voiced_gate,
+        )
+    }
+
+    /// Tuned metallic coloration supporting speaker-specific comb harmonic mode (`1.0` full
+    /// harmonic series, `2.0` octave-bright even harmonics) and feedback damping (`0.0..=0.85`).
+    #[inline]
+    #[allow(clippy::too_many_arguments)]
+    pub fn process_tuned(
+        &mut self,
+        x: f32,
+        f0_hz: f32,
+        comb_gain: f32,
+        comb_detune: f32,
+        comb_harmonic: f32,
+        comb_damp: f32,
+        chassis_mix: f32,
+        metallic_resonance: f32,
+        voiced_gate: f32,
+    ) -> f32 {
         let eff = (metallic_resonance.clamp(0.0, 1.0) * voiced_gate.clamp(0.0, 1.0)).clamp(0.0, 1.0);
-        let g = (comb_gain.clamp(0.0, 0.95) * eff).clamp(0.0, 0.78);
+        let g = (comb_gain.clamp(0.0, 0.95) * eff).clamp(0.0, 0.82);
 
         let hi = self.hp_in.process(x);
 
-        // Octave-harmonic metallic cavity comb (`2.0 * f0` default -> phase-locked onto true
-        // even harmonics `2*F0, 4*F0, 6*F0...` above 950 Hz so pure voices like Adachi Rei
-        // gain crystalline upper-harmonic ring without inharmonic `1.5*F0` sub-harmonic mud).
         let detune = if comb_detune.is_finite() {
             comb_detune.clamp(0.25, 4.0)
         } else {
             1.0
         };
-        let delay = (self.sample_rate / (2.0 * f0_hz.max(40.0) * detune)).clamp(2.0, 2044.0);
+        let harm = if comb_harmonic.is_finite() {
+            comb_harmonic.clamp(1.0, 4.0)
+        } else {
+            2.0
+        };
+        let damp = if comb_damp.is_finite() {
+            comb_damp.clamp(0.0, 0.85)
+        } else {
+            0.25
+        };
+
+        let delay = (self.sample_rate / (harm * f0_hz.max(40.0) * detune)).clamp(2.0, 2044.0);
         let d0 = delay.floor() as usize;
         let frac = delay - (d0 as f32);
 
@@ -1164,7 +1315,7 @@ impl MetallicStage {
         let idx1 = (self.write_idx + 2048 - d0 - 1) & 2047;
         let delayed = self.comb_buf[idx0] * (1.0 - frac) + self.comb_buf[idx1] * frac;
 
-        self.comb_lp = flush_subnormal(0.25 * self.comb_lp + 0.75 * delayed);
+        self.comb_lp = flush_subnormal(damp * self.comb_lp + (1.0 - damp) * delayed);
 
         // Passive comb state update (peak <= 1.0), mixed in parallel for crisp metallic presence.
         let y_comb = (1.0 - g) * hi + g * self.comb_lp;
@@ -1174,11 +1325,11 @@ impl MetallicStage {
         let c0 = self.chassis[0].process(hi);
         let c1 = self.chassis[1].process(hi);
 
-        let comb_wet = 0.85 * g;
-        let chassis_wet = (chassis_mix.clamp(0.0, 1.0) * eff * 1.4).clamp(0.0, 0.85);
+        let comb_wet = 0.95 * g;
+        let chassis_wet = (chassis_mix.clamp(0.0, 1.0) * eff * 1.55).clamp(0.0, 0.95);
         let metallic_layer = comb_wet * y_comb + chassis_wet * (c0 + c1);
 
         // Exact dry bypass when eff == 0.0 (unvoiced /s/ or metallic_resonance == 0).
-        (1.0 - 0.15 * eff) * x + metallic_layer
+        (1.0 - 0.12 * eff) * x + metallic_layer
     }
 }

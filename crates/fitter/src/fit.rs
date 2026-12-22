@@ -10,7 +10,8 @@ use ms_engine::dsp::{enforce_lsp_stability, lsp_to_lpc, warp_lsp_formants};
 use ms_engine::model::MAX_DIPHONES;
 use ms_engine::{
     CoarticulationParams, DiphoneEntry, MannerTauMs, PhoneData, PhoneId, PhoneManner,
-    ProsodyOverrides, SpeakerParams, VoiceModel, APERIODICITY_BANDS, MAX_LSP_ORDER, PHONE_SYMBOLS,
+    ProsodyOverrides, ProsodyStyle, SpeakerParams, VoiceModel, APERIODICITY_BANDS, MAX_LSP_ORDER,
+    PHONE_SYMBOLS,
 };
 
 use crate::align::{AlignedSegment, Stage2Segments};
@@ -200,13 +201,30 @@ pub fn run_stage4(
     let med_shimmer_db = median_f32(&mut vowel_shimmers).unwrap_or(0.25);
     let med_breath = median_f32(&mut vowel_breath_aps).unwrap_or(0.10);
 
-    // Pure synthetic voices (high periodicity, near-zero jitter) get crisper electronic defaults.
+    // Pure synthetic voices (high periodicity, near-zero jitter) get razor-clean electronic
+    // defaults with zero artificial breathiness/jitter fog and expressive, snappy prosody.
+    let sc = stage3.source_character;
     let synthetic_factor = ((med_periodicity - 0.90) / 0.09).clamp(0.0, 1.0);
-    let default_jitter = (med_jitter * 14.0).clamp(0.02, 0.16);
-    let default_shimmer = (med_shimmer_db * 0.25).clamp(0.02, 0.16);
-    let default_breathiness = (med_breath * 0.70).clamp(0.04, 0.28);
+    let default_jitter = (med_jitter * 10.0).clamp(0.0, 0.16);
+    let default_shimmer = (med_shimmer_db * 0.20).clamp(0.0, 0.16);
+    let default_breathiness = if synthetic_factor > 0.65 {
+        (med_breath * 0.25).clamp(0.0, 0.06)
+    } else {
+        (med_breath * 0.55).clamp(0.0, 0.28)
+    };
     let default_pitch_quantize = (0.30 + 0.35 * synthetic_factor).clamp(0.25, 0.70);
-    let default_metallic_resonance = (0.25 + 0.25 * synthetic_factor).clamp(0.22, 0.55);
+    let default_metallic_resonance = (0.35 + 0.38 * synthetic_factor).clamp(0.30, 0.78);
+    let bright_factor = ((sc.harmonic_tilt + 0.15) / 0.60).clamp(0.0, 1.0);
+
+    let prosody = ProsodyStyle {
+        pitch_range_scale: (1.0 + 0.28 * synthetic_factor).clamp(1.0, 1.4),
+        declination_st: 2.0,
+        stress_boost_st: (1.5 + 0.5 * synthetic_factor).clamp(1.5, 2.2),
+        question_rise_st: (3.2 + 0.8 * synthetic_factor).clamp(3.2, 4.5),
+        onset_scoop_st: -0.35 * synthetic_factor,
+        attack_bite: (0.10 + 0.32 * synthetic_factor).clamp(0.08, 0.48),
+        smooth_passes: if synthetic_factor > 0.5 { 1 } else { 2 },
+    };
 
     let speaker = SpeakerParams {
         f0_mean_hz,
@@ -215,20 +233,31 @@ pub fn run_stage4(
         // Always 0.0 at runtime: observed phones already sit in speaker coordinates and
         // unobserved phones are pre-projected below via `fitted_prior_tract_warp`.
         tract_warp: 0.0,
-        glottal_open_quotient: 0.55,
+        glottal_open_quotient: sc.open_quotient,
         spectral_tilt,
-        metallic_source_mix: (0.40 + 0.20 * synthetic_factor).clamp(0.35, 0.65),
-        metallic_comb_gain: (0.45 + 0.15 * synthetic_factor).clamp(0.40, 0.65),
+        metallic_source_mix: (0.50 + 0.38 * synthetic_factor).clamp(0.45, 0.92),
+        metallic_comb_gain: (0.48 + 0.24 * synthetic_factor).clamp(0.42, 0.74),
         metallic_comb_detune: 1.0,
+        metallic_comb_harmonic: if synthetic_factor > 0.70 && bright_factor > 0.25 {
+            1.0
+        } else {
+            2.0
+        },
+        metallic_comb_damp: (0.38 - 0.30 * synthetic_factor - 0.08 * bright_factor)
+            .clamp(0.04, 0.45),
+        harmonic_tilt: sc.harmonic_tilt,
+        odd_even_balance: sc.odd_even_balance,
+        voiced_ap_floor: 0.0,
         chassis_freqs_hz: stage3.chassis_freqs_hz,
-        chassis_bw_hz: [140.0, 220.0],
-        chassis_mix: (0.20 + 0.08 * synthetic_factor).clamp(0.18, 0.30),
+        chassis_bw_hz: sc.chassis_bw_hz,
+        chassis_mix: (0.22 + 0.14 * synthetic_factor).clamp(0.18, 0.38),
         default_pitch_quantize,
         default_jitter,
         default_shimmer,
         default_breathiness,
-        default_clarity: 0.55,
+        default_clarity: (0.58 + 0.16 * synthetic_factor).clamp(0.55, 0.76),
         default_metallic_resonance,
+        prosody,
     };
 
     // Baseline canonical model with empty `phones` & `tract_warp = 0.0` for prior lookup and warp search.

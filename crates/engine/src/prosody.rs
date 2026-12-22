@@ -86,22 +86,44 @@ fn plan_phrase(
     }
     let denom = (n.saturating_sub(1)).max(1) as f32;
 
-    // Pass 1: compute raw linguistic semitone targets across the phrase.
+    // Pass 1: compute raw linguistic semitone targets scaled by speaker prosody style.
+    let style = &model.speaker.prosody;
+    let range_scale = if style.pitch_range_scale.is_finite() {
+        style.pitch_range_scale.clamp(0.2, 2.5)
+    } else {
+        1.0
+    };
+    let declination = if style.declination_st.is_finite() {
+        style.declination_st.clamp(0.0, 6.0)
+    } else {
+        2.0
+    };
+    let stress_boost = if style.stress_boost_st.is_finite() {
+        style.stress_boost_st.clamp(0.0, 5.0)
+    } else {
+        1.5
+    };
+    let question_rise = if style.question_rise_st.is_finite() {
+        style.question_rise_st.clamp(0.0, 8.0)
+    } else {
+        3.2
+    };
+
     let mut semis = vec![0.0_f32; n];
     for (i, tok) in phrase.iter().enumerate() {
         let pos = (i as f32) / denom;
         let remaining_from_end = n - 1 - i;
 
-        // Calm base phrase declination (+0.8 st -> -1.2 st).
-        let mut semi = 0.8 - 2.0 * pos;
+        // Speaker-scaled base phrase declination (centered near 0.0 -> -0.2 st).
+        let mut semi = (0.4 * declination) - declination * pos;
 
         if let Some(high) = tok.pitch_high {
             // Japanese H/L mora accent.
             semi += if high { 1.35 } else { -1.10 };
         } else {
             match tok.stress {
-                Stress::Primary => semi += 1.5,
-                Stress::Secondary => semi += 0.5,
+                Stress::Primary => semi += stress_boost,
+                Stress::Secondary => semi += stress_boost * 0.34,
                 Stress::Unstressed => {
                     if tok.phone.as_symbol() == "@" {
                         semi -= 0.4;
@@ -114,20 +136,24 @@ fn plan_phrase(
         if remaining_from_end <= 3 {
             let tail_t = 1.0 - (remaining_from_end as f32) / 4.0; // 0.25 -> 1.0
             match phrase_boundary {
-                Boundary::Question => semi += 3.2 * tail_t,
+                Boundary::Question => semi += question_rise * tail_t,
                 Boundary::Clause => semi += 0.7 * tail_t,
                 Boundary::Statement => semi -= 1.6 * tail_t,
                 Boundary::None | Boundary::Word => {}
             }
         }
-        semis[i] = semi;
+        semis[i] = semi * range_scale;
     }
 
-    // Pass 2: smooth semitone contour ([0.25, 0.50, 0.25] x 2) so lexical stress forms
-    // natural melodic hills across whole syllables instead of erratic single-phone jumps.
-    // (For Japanese H/L pitch accent, use 1 light pass to preserve crisp mora steps.)
+    // Pass 2: smooth semitone contour ([0.25, 0.50, 0.25] x passes) so lexical stress forms
+    // natural melodic hills while allowing crisp voices (smooth_passes=1) to stay snappy.
     let is_ja_phrase = phrase.iter().any(|t| t.pitch_high.is_some());
-    let smooth_passes = if is_ja_phrase { 1 } else { 2 };
+    let base_passes = usize::from(style.smooth_passes.min(4));
+    let smooth_passes = if is_ja_phrase {
+        base_passes.min(1)
+    } else {
+        base_passes
+    };
     let mut tmp = vec![0.0_f32; n];
     for _ in 0..smooth_passes {
         for i in 0..n {

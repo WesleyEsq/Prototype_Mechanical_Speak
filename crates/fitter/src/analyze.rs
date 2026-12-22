@@ -24,12 +24,12 @@ pub const ANALYSIS_HOP_MS: f32 = 5.0;
 /// Analysis window length (`40 ms` = 960 @ 24 kHz, 1920 @ 48 kHz: > 2 cycles @ 60 Hz & crisp Hann lobe).
 pub const ANALYSIS_WIN_MS: f32 = 40.0;
 /// Gentle sample-rate-scaled LPC stabilization bandwidth (Hz).
-const LPC_BW_EXPANSION_HZ: f64 = 12.0;
+const LPC_BW_EXPANSION_HZ: f64 = 4.0;
 /// True Envelope dynamic floor below frame peak (`-65 dB`: preserves deep 50+ dB Rei canyons).
 const TRUE_ENV_FLOOR_DB: f64 = -65.0;
 /// Binary checkpoint magic & version.
 const STAGE3_MAGIC: &[u8; 4] = b"MSF3";
-const STAGE3_VERSION: u32 = 1;
+const STAGE3_VERSION: u32 = 2;
 /// Perceptual 5-band upper edges (Hz); Band 4 extends to Nyquist.
 const BAND_EDGES_HZ: [f64; 4] = [1000.0, 2500.0, 4500.0, 7500.0];
 
@@ -53,6 +53,28 @@ pub struct ClipFeatures {
     pub frames: Vec<FrameFeatures>,
 }
 
+/// Aggregate speaker-level excitation & metallic-body descriptors estimated from voiced frames.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SourceCharacter {
+    pub odd_even_balance: f32,
+    pub harmonic_tilt: f32,
+    pub open_quotient: f32,
+    pub crest_db: f32,
+    pub chassis_bw_hz: [f32; 2],
+}
+
+impl Default for SourceCharacter {
+    fn default() -> Self {
+        Self {
+            odd_even_balance: 0.0,
+            harmonic_tilt: 0.0,
+            open_quotient: 0.55,
+            crest_db: 10.0,
+            chassis_bw_hz: [140.0, 220.0],
+        }
+    }
+}
+
 /// Complete Stage 3 output stored in `<project_dir>/stage3_features.bin`.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Stage3Features {
@@ -60,6 +82,7 @@ pub struct Stage3Features {
     pub lsp_order: usize,
     pub preemph: f32,
     pub chassis_freqs_hz: [f32; 2],
+    pub source_character: SourceCharacter,
     pub clips: Vec<ClipFeatures>,
 }
 
@@ -510,7 +533,7 @@ pub fn estimate_5band_aperiodicity(
 
     let half = fft_len / 2;
     let bin_hz = f64::from(sample_rate) / (fft_len as f64);
-    let f0_f64 = f64::from(f0);
+    let f0_ref = refine_f0_from_harmonics(&re, &im, half, bin_hz, f64::from(f0));
 
     let mut total_sum = [0.0_f64; APERIODICITY_BANDS];
     let mut total_cnt = [0usize; APERIODICITY_BANDS];
@@ -525,8 +548,8 @@ pub fn estimate_5band_aperiodicity(
         total_sum[band] += p;
         total_cnt[band] += 1;
 
-        if freq >= 0.5 * f0_f64 {
-            let phase = (freq / f0_f64).fract();
+        if freq >= 0.5 * f0_ref {
+            let phase = (freq / f0_ref).fract();
             let dist = phase.min(1.0 - phase);
             if dist >= 0.34 {
                 trough_sum[band] += p;
@@ -546,24 +569,275 @@ pub fn estimate_5band_aperiodicity(
         }
     }
 
-    // If a band sits > 20 dB below the dominant band (e.g., deep formant canyon or empty
+    // If a band sits > 22 dB below the dominant band (e.g., deep formant canyon or empty
     // upper band on pure additive synthesis), do not treat numerical floor as 100% noise.
-    let quiet_band_floor = max_band_mean * 10.0_f64.powf(-20.0 / 10.0);
+    let quiet_band_floor = max_band_mean * 10.0_f64.powf(-22.0 / 10.0);
 
     let mut ap = [0.5_f32; APERIODICITY_BANDS];
     for b in 0..APERIODICITY_BANDS {
         if total_cnt[b] == 0 || trough_cnt[b] == 0 || mean_totals[b] < 1e-18 {
-            ap[b] = if b == 0 { 0.02 } else { ap[b - 1].min(0.15) };
+            ap[b] = if b == 0 { 0.01 } else { ap[b - 1].min(0.10) };
             continue;
         }
         if mean_totals[b] < quiet_band_floor {
-            ap[b] = if b == 0 { 0.02 } else { (ap[b - 1] + 0.04).min(0.18) };
+            ap[b] = if b == 0 { 0.01 } else { (ap[b - 1] + 0.02).min(0.10) };
             continue;
         }
         let mean_trough = trough_sum[b] / (trough_cnt[b] as f64);
         ap[b] = (mean_trough / mean_totals[b].max(1e-18)).clamp(0.0, 1.0) as f32;
     }
     ap
+}
+
+/// Refines a coarse YIN `f0_est` to sub-0.1% accuracy using actual FFT harmonic peaks
+/// (`h = 2..=12` with parabolic bin interpolation) so high-order harmonics (`h = 18..35`)
+/// stay locked inside the harmonic comb instead of leaking into the inter-harmonic trough bucket.
+fn refine_f0_from_harmonics(
+    re: &[f64],
+    im: &[f64],
+    half: usize,
+    bin_hz: f64,
+    f0_est: f64,
+) -> f64 {
+    if f0_est < 55.0 || bin_hz <= 0.0 {
+        return f0_est;
+    }
+    let mut estimates = Vec::with_capacity(12);
+    let mut peak_powers = Vec::with_capacity(12);
+    for h in 2..=12 {
+        let center_f = (h as f64) * f0_est;
+        let center_bin = (center_f / bin_hz).round() as usize;
+        if center_bin >= half.saturating_sub(2) {
+            break;
+        }
+        let search = ((0.06 * center_f) / bin_hz).round().max(2.0) as usize;
+        let lo = center_bin.saturating_sub(search).max(1);
+        let hi = (center_bin + search).min(half.saturating_sub(1));
+        let mut best_k = lo;
+        let mut best_p = 0.0_f64;
+        for k in lo..=hi {
+            let p = re[k] * re[k] + im[k] * im[k];
+            if p > best_p {
+                best_p = p;
+                best_k = k;
+            }
+        }
+        if best_p < 1e-14 {
+            continue;
+        }
+        let p0 = (re[best_k.saturating_sub(1)].powi(2) + im[best_k.saturating_sub(1)].powi(2))
+            .max(1e-24)
+            .ln();
+        let p1 = best_p.max(1e-24).ln();
+        let p2 = (re[(best_k + 1).min(half)].powi(2) + im[(best_k + 1).min(half)].powi(2))
+            .max(1e-24)
+            .ln();
+        let denom = 2.0 * (p0 - 2.0 * p1 + p2);
+        let delta = if denom.abs() > 1e-12 {
+            ((p0 - p2) / denom).clamp(-0.5, 0.5)
+        } else {
+            0.0
+        };
+        let cand = (((best_k as f64) + delta) * bin_hz) / (h as f64);
+        if (cand - f0_est).abs() <= 0.05 * f0_est {
+            estimates.push(cand);
+            peak_powers.push(best_p);
+        }
+    }
+    let max_pk = peak_powers.iter().copied().fold(0.0_f64, f64::max);
+    let mut strong: Vec<f64> = estimates
+        .into_iter()
+        .zip(peak_powers)
+        .filter(|&(_, p)| p >= max_pk * 1e-3)
+        .map(|(c, _)| c)
+        .collect();
+    if strong.len() < 2 {
+        return f0_est;
+    }
+    strong.sort_by(|a, b| a.total_cmp(b));
+    strong[strong.len() / 2]
+}
+
+/// Estimates speaker excitation character (`odd_even_balance`, `harmonic_tilt`,
+/// `open_quotient`, `crest_db`, and metallic `chassis_bw_hz`) from voiced corpus frames.
+#[must_use]
+pub fn estimate_source_character(
+    clips: &[(&str, &[f32], &ClipFeatures)],
+    sample_rate: u32,
+) -> SourceCharacter {
+    let fft_len = fft_len_for_rate(sample_rate);
+    let half = fft_len / 2;
+    let bin_hz = f64::from(sample_rate) / (fft_len as f64);
+    let win_len = ((sample_rate as f32) * ANALYSIS_WIN_MS / 1000.0).round().max(64.0) as usize;
+
+    let mut oe_ratios_db = Vec::new();
+    let mut hi_lo_dbs = Vec::new();
+    let mut crests_db = Vec::new();
+    let mut tight_gaps = Vec::new();
+
+    let mut re = vec![0.0_f64; fft_len];
+    let mut im = vec![0.0_f64; fft_len];
+
+    for &(_id, pcm, feat) in clips {
+        if pcm.len() < 64 {
+            continue;
+        }
+        // Sample up to ~24 evenly spaced voiced frames per clip for fast deterministic profiling.
+        let voiced_frames: Vec<&FrameFeatures> = feat
+            .frames
+            .iter()
+            .filter(|f| f.voiced && f.f0_hz >= 65.0 && f.rms_db > -36.0)
+            .collect();
+        if voiced_frames.is_empty() {
+            continue;
+        }
+        let step = (voiced_frames.len() / 24).max(1);
+        for frame in voiced_frames.into_iter().step_by(step) {
+            if frame.lsp.len() >= 4 {
+                for pair in frame.lsp.windows(2) {
+                    let gap = pair[1] - pair[0];
+                    if gap > 0.004 && gap < 0.075 {
+                        tight_gaps.push(gap);
+                    }
+                }
+            }
+
+            let center = ((frame.center_ms / 1000.0) * (sample_rate as f32)).round() as usize;
+            let start = center.saturating_sub(win_len / 2);
+            let end = (start + win_len).min(pcm.len());
+            let start = end.saturating_sub(win_len);
+            let slice = &pcm[start..end];
+            if slice.len() < 64 {
+                continue;
+            }
+
+            let peak = slice.iter().fold(0.0_f32, |m, &x| m.max(x.abs()));
+            let rms = (slice
+                .iter()
+                .map(|&x| f64::from(x) * f64::from(x))
+                .sum::<f64>()
+                / slice.len() as f64)
+                .sqrt() as f32;
+            if rms > 1e-4 {
+                crests_db.push(20.0 * (peak / rms).max(1.0).log10());
+            }
+
+            re.fill(0.0);
+            im.fill(0.0);
+            let n = slice.len().min(fft_len);
+            let denom = (n.saturating_sub(1)).max(1) as f64;
+            for i in 0..n {
+                let w = 0.5 * (1.0 - (2.0 * PI * (i as f64) / denom).cos());
+                re[i] = f64::from(slice[i]) * w;
+            }
+            fft_in_place(&mut re, &mut im, false);
+
+            let mut f0 = refine_f0_from_harmonics(&re, &im, half, bin_hz, f64::from(frame.f0_hz));
+            // Sub-harmonic guard: if nearly all energy sits on even multiples of `f0`,
+            // YIN locked onto `0.5 * F0` — double it back to the true fundamental.
+            let measure_oe = |fund: f64| -> (f64, f64) {
+                let (mut oe, mut ee) = (0.0_f64, 0.0_f64);
+                let mh = ((f64::from(sample_rate) * 0.45) / fund).floor() as usize;
+                for h in 1..=mh.min(20) {
+                    let fh = (h as f64) * fund;
+                    let k0 = (fh / bin_hz).round() as usize;
+                    let srch = (0.18 * fund / bin_hz).round().max(1.0) as usize;
+                    let mut hp = 0.0_f64;
+                    for k in k0.saturating_sub(srch).max(1)..=(k0 + srch).min(half) {
+                        hp = hp.max(re[k] * re[k] + im[k] * im[k]);
+                    }
+                    if h % 2 == 1 {
+                        oe += hp;
+                    } else {
+                        ee += hp;
+                    }
+                }
+                (oe, ee)
+            };
+            let (oe_chk, ee_chk) = measure_oe(f0);
+            if ee_chk > 1e-10 && oe_chk < ee_chk * 0.05 && f0 * 2.0 < f64::from(sample_rate) * 0.25
+            {
+                f0 *= 2.0;
+            }
+            let mut odd_e = 0.0_f64;
+            let mut even_e = 0.0_f64;
+            let mut low_e = 0.0_f64;
+            let mut hi_e = 0.0_f64;
+            let mut low_n = 0usize;
+            let mut hi_n = 0usize;
+
+            let max_h = ((f64::from(sample_rate) * 0.45) / f0).floor() as usize;
+            for h in 2..=max_h.min(36) {
+                let fh = (h as f64) * f0;
+                let k0 = (fh / bin_hz).round() as usize;
+                let srch = (0.18 * f0 / bin_hz).round().max(1.0) as usize;
+                let lo = k0.saturating_sub(srch).max(1);
+                let hi = (k0 + srch).min(half);
+                let mut hp = 0.0_f64;
+                for k in lo..=hi {
+                    hp = hp.max(re[k] * re[k] + im[k] * im[k]);
+                }
+                if (3..=16).contains(&h) {
+                    if h % 2 == 1 {
+                        odd_e += hp;
+                    } else {
+                        even_e += hp;
+                    }
+                }
+                if (400.0..=1800.0).contains(&fh) {
+                    low_e += hp;
+                    low_n += 1;
+                } else if (3500.0..=9500.0).contains(&fh) {
+                    hi_e += hp;
+                    hi_n += 1;
+                }
+            }
+
+            if odd_e > 1e-10 {
+                let even_safe = even_e.max(odd_e * 1e-3);
+                oe_ratios_db.push((10.0 * (odd_e / even_safe).log10()) as f32);
+            }
+            if low_n > 0 && hi_n > 0 && low_e > 1e-12 {
+                let mean_lo = low_e / (low_n as f64);
+                let mean_hi = (hi_e / (hi_n as f64)).max(1e-18);
+                hi_lo_dbs.push((10.0 * (mean_hi / mean_lo).log10()) as f32);
+            }
+        }
+    }
+
+    let med = |xs: &mut [f32], fallback: f32| -> f32 {
+        if xs.is_empty() {
+            return fallback;
+        }
+        xs.sort_by(|a, b| a.total_cmp(b));
+        xs[xs.len() / 2]
+    };
+
+    let oe_db = med(&mut oe_ratios_db, 0.0);
+    let odd_even_balance = ((oe_db - 1.5) / 14.0).clamp(0.0, 0.70);
+
+    let hi_lo_db = med(&mut hi_lo_dbs, -22.0);
+    // Natural warm post-tract vowels average -26..-32 dB (3.5-9.5k vs 0.4-1.8k),
+    // while crisp metallic/synthetic vowels sit around -12..-21 dB (higher = brighter excitation).
+    // Clamp harmonic_tilt from post-tract measurements so bright voices stay >= 0.0 (never LP-damped).
+    let harmonic_tilt = ((hi_lo_db + 23.0) / 16.0).clamp(-0.65, 0.75);
+
+    let crest_db = med(&mut crests_db, 10.0);
+    // Lower crest + brighter top end -> crisper, lower open quotient (pressed synthetic voice).
+    let open_quotient = (0.36 + 0.022 * (crest_db - 6.0) - 0.12 * harmonic_tilt).clamp(0.24, 0.80);
+
+    let med_gap = med(&mut tight_gaps, 0.045);
+    let bw0 = (med_gap * (sample_rate as f32) / (2.0 * std::f32::consts::PI) * 0.65)
+        .clamp(65.0, 160.0);
+    let bw1 = (bw0 * 1.45).clamp(95.0, 230.0);
+
+    SourceCharacter {
+        odd_even_balance,
+        harmonic_tilt,
+        open_quotient,
+        crest_db,
+        chassis_bw_hz: [bw0, bw1],
+    }
 }
 
 fn band_index_for_hz(freq_hz: f64) -> usize {
@@ -742,36 +1016,49 @@ pub fn run_stage3(project_dir: &Path) -> Result<Stage3Features, FitterError> {
     run_stage3_with_preemph(project_dir, DEFAULT_PREEMPH)
 }
 
-/// Executes Stage 3 with an explicit pre-emphasis coefficient (`preemph ∈ [0.0, 0.95)`).
-pub fn run_stage3_with_preemph(
+/// Executes Stage 3 with an explicit pre-emphasis coefficient (`preemph ∈ [0.0, 0.95)`)
+/// and optional `lsp_order_override` (`Some(12..=48)` even).
+pub fn run_stage3_with_options(
     project_dir: &Path,
     preemph: f32,
+    lsp_order_override: Option<usize>,
 ) -> Result<Stage3Features, FitterError> {
     let stage1_raw = fs::read_to_string(project_dir.join("stage1_manifest.json")).map_err(|_| {
         FitterError::StagePrecondition("stage1_manifest.json missing; run Stage 1 first".to_owned())
     })?;
     let stage1: Stage1Manifest = serde_json::from_str(&stage1_raw)?;
     let mut meta = load_or_init_project_meta(project_dir, stage1.base_lang, stage1.sample_rate);
+    if let Some(ord) = lsp_order_override {
+        let clamped = ord.clamp(12, MAX_LSP_ORDER);
+        meta.lsp_order = clamped - (clamped % 2);
+    }
     let lsp_order = meta.lsp_order;
 
+    let mut pcms: Vec<Vec<f32>> = Vec::with_capacity(stage1.clips.len());
     let mut clips = Vec::with_capacity(stage1.clips.len());
     for cond in &stage1.clips {
         let pcm = read_f32_cache(&project_dir.join(&cond.cache_path))?;
-        clips.push(analyze_clip_pcm(
-            &cond.id,
-            &pcm,
-            cond.sample_rate,
-            lsp_order,
-            preemph,
-        ));
+        let feat = analyze_clip_pcm(&cond.id, &pcm, cond.sample_rate, lsp_order, preemph);
+        pcms.push(pcm);
+        clips.push(feat);
     }
 
     let chassis_freqs_hz = estimate_chassis_freqs(&clips, stage1.sample_rate);
+    let sc_inputs: Vec<(&str, &[f32], &ClipFeatures)> = stage1
+        .clips
+        .iter()
+        .zip(pcms.iter())
+        .zip(clips.iter())
+        .map(|((cond, pcm), feat)| (cond.id.as_str(), pcm.as_slice(), feat))
+        .collect();
+    let source_character = estimate_source_character(&sc_inputs, stage1.sample_rate);
+
     let features = Stage3Features {
         sample_rate: stage1.sample_rate,
         lsp_order,
         preemph,
         chassis_freqs_hz,
+        source_character,
         clips,
     };
 
@@ -781,6 +1068,14 @@ pub fn run_stage3_with_preemph(
     save_project_meta(project_dir, &meta)?;
 
     Ok(features)
+}
+
+/// Executes Stage 3 with an explicit pre-emphasis coefficient (`preemph ∈ [0.0, 0.95)`).
+pub fn run_stage3_with_preemph(
+    project_dir: &Path,
+    preemph: f32,
+) -> Result<Stage3Features, FitterError> {
+    run_stage3_with_options(project_dir, preemph, None)
 }
 
 /// Loads previously computed Stage 3 features from `<project_dir>/stage3_features.bin`.
@@ -801,6 +1096,12 @@ fn encode_stage3_bin(feat: &Stage3Features) -> Vec<u8> {
     out.extend_from_slice(&feat.preemph.to_le_bytes());
     out.extend_from_slice(&feat.chassis_freqs_hz[0].to_le_bytes());
     out.extend_from_slice(&feat.chassis_freqs_hz[1].to_le_bytes());
+    out.extend_from_slice(&feat.source_character.odd_even_balance.to_le_bytes());
+    out.extend_from_slice(&feat.source_character.harmonic_tilt.to_le_bytes());
+    out.extend_from_slice(&feat.source_character.open_quotient.to_le_bytes());
+    out.extend_from_slice(&feat.source_character.crest_db.to_le_bytes());
+    out.extend_from_slice(&feat.source_character.chassis_bw_hz[0].to_le_bytes());
+    out.extend_from_slice(&feat.source_character.chassis_bw_hz[1].to_le_bytes());
     out.extend_from_slice(&(feat.clips.len() as u32).to_le_bytes());
 
     for clip in &feat.clips {
@@ -871,6 +1172,13 @@ fn decode_stage3_bin(bytes: &[u8]) -> Result<Stage3Features, FitterError> {
     let preemph = read_f32(&mut cur)?;
     let ch0 = read_f32(&mut cur)?;
     let ch1 = read_f32(&mut cur)?;
+    let source_character = SourceCharacter {
+        odd_even_balance: read_f32(&mut cur)?,
+        harmonic_tilt: read_f32(&mut cur)?,
+        open_quotient: read_f32(&mut cur)?,
+        crest_db: read_f32(&mut cur)?,
+        chassis_bw_hz: [read_f32(&mut cur)?, read_f32(&mut cur)?],
+    };
     let num_clips = read_u32(&mut cur)? as usize;
 
     let mut clips = Vec::with_capacity(num_clips);
@@ -915,6 +1223,7 @@ fn decode_stage3_bin(bytes: &[u8]) -> Result<Stage3Features, FitterError> {
         lsp_order,
         preemph,
         chassis_freqs_hz: [ch0, ch1],
+        source_character,
         clips,
     })
 }

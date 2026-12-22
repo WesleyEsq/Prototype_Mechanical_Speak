@@ -174,6 +174,50 @@ pub struct VoiceModel {
     pub emotion_presets: BTreeMap<String, ProsodyOverrides>,
 }
 
+/// Default metallic comb harmonic multiplier (`2.0` = octave-bright even harmonics).
+fn default_comb_harmonic() -> f32 {
+    2.0
+}
+
+/// Default metallic comb feedback low-pass damping (`0.0` = bright/undamped, `0.85` = warm).
+fn default_comb_damp() -> f32 {
+    0.25
+}
+
+/// Per-speaker prosodic character defaults (nested optional block in `.msv.json`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ProsodyStyle {
+    /// Multiplier on phrase intonation & stress excursion (`0.2..=2.5`, default `1.0`).
+    pub pitch_range_scale: f32,
+    /// Calm base declination across a phrase in semitones (`0.0..=6.0`, default `2.0`).
+    pub declination_st: f32,
+    /// Lexical primary stress hill height in semitones (`0.0..=5.0`, default `1.5`).
+    pub stress_boost_st: f32,
+    /// Phrase-final question rise in semitones (`0.0..=8.0`, default `3.2`).
+    pub question_rise_st: f32,
+    /// Optional brief pitch scoop on vowel onset after silence/consonants (`-3.0..=2.0` st).
+    pub onset_scoop_st: f32,
+    /// Transient amplitude bite on voiced vowel onsets (`0.0..=1.0`, default `0.0`).
+    pub attack_bite: f32,
+    /// F0 contour smoothing passes (`0..=4`; fewer passes keep crisper anime/synth steps).
+    pub smooth_passes: u8,
+}
+
+impl Default for ProsodyStyle {
+    fn default() -> Self {
+        Self {
+            pitch_range_scale: 1.0,
+            declination_st: 2.0,
+            stress_boost_st: 1.5,
+            question_rise_st: 3.2,
+            onset_scoop_st: 0.0,
+            attack_bite: 0.0,
+            smooth_passes: 2,
+        }
+    }
+}
+
 /// Speaker-level timbre and default synthesis settings.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SpeakerParams {
@@ -186,6 +230,16 @@ pub struct SpeakerParams {
     pub metallic_source_mix: f32,
     pub metallic_comb_gain: f32,
     pub metallic_comb_detune: f32,
+    #[serde(default = "default_comb_harmonic")]
+    pub metallic_comb_harmonic: f32,
+    #[serde(default = "default_comb_damp")]
+    pub metallic_comb_damp: f32,
+    #[serde(default)]
+    pub harmonic_tilt: f32,
+    #[serde(default)]
+    pub odd_even_balance: f32,
+    #[serde(default)]
+    pub voiced_ap_floor: f32,
     pub chassis_freqs_hz: [f32; 2],
     pub chassis_bw_hz: [f32; 2],
     pub chassis_mix: f32,
@@ -195,6 +249,8 @@ pub struct SpeakerParams {
     pub default_breathiness: f32,
     pub default_clarity: f32,
     pub default_metallic_resonance: f32,
+    #[serde(default)]
+    pub prosody: ProsodyStyle,
 }
 
 /// Per-phoneme LSP target and excitation properties.
@@ -638,6 +694,11 @@ fn validate_speaker(s: &SpeakerParams) -> Result<(), EngineError> {
         s.metallic_source_mix,
         s.metallic_comb_gain,
         s.metallic_comb_detune,
+        s.metallic_comb_harmonic,
+        s.metallic_comb_damp,
+        s.harmonic_tilt,
+        s.odd_even_balance,
+        s.voiced_ap_floor,
         s.chassis_freqs_hz[0],
         s.chassis_freqs_hz[1],
         s.chassis_bw_hz[0],
@@ -649,6 +710,12 @@ fn validate_speaker(s: &SpeakerParams) -> Result<(), EngineError> {
         s.default_breathiness,
         s.default_clarity,
         s.default_metallic_resonance,
+        s.prosody.pitch_range_scale,
+        s.prosody.declination_st,
+        s.prosody.stress_boost_st,
+        s.prosody.question_rise_st,
+        s.prosody.onset_scoop_st,
+        s.prosody.attack_bite,
     ]
     .iter()
     .all(|v| v.is_finite());

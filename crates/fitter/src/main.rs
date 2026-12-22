@@ -51,6 +51,14 @@ fn parse_common_flags(args: &[String]) -> Result<(PathBuf, FitConfig), String> {
                     .parse::<f32>()
                     .map_err(|_| format!("invalid --preemph '{raw}'"))?;
             }
+            "--lsp-order" => {
+                i += 1;
+                let raw = args.get(i).ok_or("--lsp-order requires an even integer")?;
+                let ord = raw
+                    .parse::<usize>()
+                    .map_err(|_| format!("invalid --lsp-order '{raw}'"))?;
+                cfg.lsp_order = Some(ord);
+            }
             val if !val.starts_with('-') && project_dir.is_none() => {
                 project_dir = Some(PathBuf::from(val));
             }
@@ -123,13 +131,16 @@ fn cmd_stage(args: &[String]) -> ExitCode {
         2 => align::run_stage2(&dir).map(|s| {
             println!("stage 2 complete: {} aligned clips", s.clips.len());
         }),
-        3 => analyze::run_stage3_with_preemph(&dir, cfg.preemph).map(|f| {
+        3 => analyze::run_stage3_with_options(&dir, cfg.preemph, cfg.lsp_order).map(|f| {
             println!(
-                "stage 3 complete: {} clips (lsp_order={}, chassis=[{:.0}, {:.0}] Hz)",
+                "stage 3 complete: {} clips (lsp_order={}, chassis=[{:.0}, {:.0}] Hz, oq={:.2}, tilt={:+.2}, oe={:.2})",
                 f.clips.len(),
                 f.lsp_order,
                 f.chassis_freqs_hz[0],
-                f.chassis_freqs_hz[1]
+                f.chassis_freqs_hz[1],
+                f.source_character.open_quotient,
+                f.source_character.harmonic_tilt,
+                f.source_character.odd_even_balance
             );
         }),
         4 => fit::run_stage4(&dir, &cfg.voice_id, &cfg.display_name).map(|s4| {
@@ -199,7 +210,7 @@ fn print_help() {
     println!(
         "ms_fit — Mechanical_Speak offline 5-stage voice fitter\n\n\
          USAGE:\n  \
-           ms_fit run <project_dir> [--voice-id <id>] [--name <display_name>] [--preemph <0..0.95>]\n  \
+           ms_fit run <project_dir> [--voice-id <id>] [--name <display_name>] [--preemph <0..0.95>] [--lsp-order <12..48>]\n  \
            ms_fit stage <1..5> <project_dir> [OPTIONS]\n  \
            ms_fit audit <model.msv.json>"
     );

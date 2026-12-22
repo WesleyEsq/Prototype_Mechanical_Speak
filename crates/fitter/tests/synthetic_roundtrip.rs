@@ -211,6 +211,7 @@ fn synthetic_round_trip_recovers_timbre_warp_vowels_and_exports_valid_multilingu
         voice_id: "synth_rt_v1".to_owned(),
         display_name: "Synthetic Round-Trip v1".to_owned(),
         preemph: gt_deemph,
+        lsp_order: None,
     };
     let report = run_all_stages(&dir, &cfg, None).expect("run_all_stages");
 

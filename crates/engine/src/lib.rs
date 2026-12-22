@@ -16,8 +16,8 @@ pub use error::EngineError;
 pub use g2p::{Boundary, G2pToken, Stress};
 pub use model::{
     CoarticulationParams, DiphoneEntry, Language, MannerTauMs, PhoneData, PhoneId, PhoneManner,
-    ProsodyOverrides, ProsodyParams, ResolvedPhone, SpeakerParams, VoiceModel, APERIODICITY_BANDS,
-    MAX_LSP_ORDER, MAX_MODEL_BYTES, MIN_LSP_ORDER, PHONE_SYMBOLS,
+    ProsodyOverrides, ProsodyParams, ProsodyStyle, ResolvedPhone, SpeakerParams, VoiceModel,
+    APERIODICITY_BANDS, MAX_LSP_ORDER, MAX_MODEL_BYTES, MIN_LSP_ORDER, PHONE_SYMBOLS,
 };
 pub use synth::{PhoneEvent, UtteranceStream};
 

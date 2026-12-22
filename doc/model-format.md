@@ -49,6 +49,11 @@ ASCII X-SAMPA symbols used uniformly across G2P (`en`/`ja`/`es`), `ms_engine`, `
     "metallic_source_mix": 0.45,
     "metallic_comb_gain": 0.28,
     "metallic_comb_detune": 1.0,
+    "metallic_comb_harmonic": 2.0,
+    "metallic_comb_damp": 0.25,
+    "harmonic_tilt": 0.0,
+    "odd_even_balance": 0.0,
+    "voiced_ap_floor": 0.0,
     "chassis_freqs_hz": [1650.0, 3150.0],
     "chassis_bw_hz": [240.0, 360.0],
     "chassis_mix": 0.18,
@@ -57,7 +62,16 @@ ASCII X-SAMPA symbols used uniformly across G2P (`en`/`ja`/`es`), `ms_engine`, `
     "default_shimmer": 0.08,
     "default_breathiness": 0.12,
     "default_clarity": 0.65,
-    "default_metallic_resonance": 0.55
+    "default_metallic_resonance": 0.55,
+    "prosody": {
+      "pitch_range_scale": 1.0,
+      "declination_st": 2.0,
+      "stress_boost_st": 1.5,
+      "question_rise_st": 3.2,
+      "onset_scoop_st": 0.0,
+      "attack_bite": 0.0,
+      "smooth_passes": 2
+    }
   },
   "phones": {
     "a": {
@@ -109,7 +123,15 @@ ASCII X-SAMPA symbols used uniformly across G2P (`en`/`ja`/`es`), `ms_engine`, `
 ```
 
 ### Key Field Rules
-- `lsp_order`: Even integer in `12..=32` (`24` default at `24 kHz`; `28–32` recommended at `48 kHz`).
+- `lsp_order`: Even integer in `12..=48` (`24` baseline, `32–40` recommended for sharp metallic upper shelves; `36–48` supported at both `24 kHz` and `48 kHz`).
+- `speaker` optional timbre extensions (all `#[serde(default)]` for backwards compatibility):
+  - `glottal_open_quotient` (`0.15..=0.95`, wired into `VoicedSource` duty-cycle pulse + pressed/open tilt).
+  - `metallic_comb_harmonic` (`1.0..=4.0`, default `2.0`; `1.0` reinforces all harmonics `k*F0`, `2.0` reinforces even harmonics `2k*F0`).
+  - `metallic_comb_damp` (`0.0..=0.85`, default `0.25`; lower values preserve brighter, crisper metallic feedback).
+  - `harmonic_tilt` (`-1.0..=1.0`, default `0.0`; positive boosts upper harmonics for sharper buzz, negative warms).
+  - `odd_even_balance` (`0.0..=1.0`, default `0.0`; blends PolyBLEP saw impulse with bipolar duty-cycle pulse for hollow/odd-harmonic character).
+  - `voiced_ap_floor` (`0.0..=0.25`, default `0.0`; pure synthetic voices keep `0.0` so harmonics stay razor-clean).
+  - `prosody`: optional `ProsodyStyle` (`pitch_range_scale`, `declination_st`, `stress_boost_st`, `question_rise_st`, `onset_scoop_st`, `attack_bite`, `smooth_passes`).
 - `aperiodicity_bands`: Fixed `5` for `version: 1` (values in `[0.0, 1.0]`).
 - `phones`: Keyed by exact X-SAMPA symbol string (`0..=55` above); all 56 phones must be present after load (unlisted entries fall back to built-in canonical LSP priors warped by `speaker.tract_warp` so starter hand-authored models can be concise!). **Special phones `SIL` and `BR` also carry valid strictly ordered neutral LSP vectors** so model validation remains uniform without special-case exemptions.
 - `lsp_glide`: Optional end-of-phone LSP vector (used for diphthongs `eI`, `aI`, `OI`, `aU`, `oU` and transition-heavy segments).
@@ -124,7 +146,7 @@ Once the DSP schema freezes, an optional binary encoder/decoder may pack the exa
 ## 5. Validation & Versioning Rules (`NFR-05`)
 Loader rejects `.msv.json` with typed `EngineError::InvalidModel` if:
 1. File exceeds `2_097_152` bytes (`2 MB`, `NFR-02`) or contains invalid JSON / UTF-8.
-2. `format != "msv"`, `version != 1`, unsupported `sample_rate` (not `24000` or `48000`), or `lsp_order` is odd / outside `12..=32`.
+2. `format != "msv"`, `version != 1`, unsupported `sample_rate` (not `24000` or `48000`), or `lsp_order` is odd / outside `12..=48`.
 3. Any `lsp_*` array length mismatches `lsp_order`, or any float is `NaN`/`Inf`.
 4. Out-of-order LSP angles are rejected on strict load (or sanitized with minimum gap `Δω >= 0.004 rad` only via explicit repair helper in `ms_fitter`).
 

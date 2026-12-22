@@ -605,3 +605,77 @@ fn stage3_writes_and_reads_stage3_features_bin_checkpoint() {
 
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn aperiodicity_stays_pure_in_high_bands_even_with_f0_drift() {
+    let sr = 24_000u32;
+    let f0 = 277.36_f32;
+    let frame: Vec<f32> = (0..960)
+        .map(|i| {
+            let t = i as f32 / sr as f32;
+            let mut s = 0.0_f32;
+            for h in 1..=35 {
+                let fh = h as f32 * f0;
+                if fh < 10_500.0 {
+                    s += (2.0 * PI * fh * t).sin() / (h as f32).sqrt();
+                }
+            }
+            s * 0.15
+        })
+        .collect();
+
+    // Pass a deliberately drifted F0 (+1.8%) that breaks fixed-grid phase trough detectors at h >= 18.
+    let ap = estimate_5band_aperiodicity(&frame, sr, Some(f0 * 1.018));
+    for (b, &v) in ap.iter().enumerate() {
+        assert!(
+            v < 0.08,
+            "pure harmonic stack with +1.8% F0 drift misclassified as noisy in band {b}: ap={ap:?}"
+        );
+    }
+}
+
+#[test]
+fn source_character_distinguishes_odd_heavy_and_bright_signals() {
+    use ms_fitter::analyze::{analyze_clip_pcm, estimate_source_character};
+
+    let sr = 24_000u32;
+    let f0 = 277.36_f32;
+    let make_clip = |odd_only: bool| -> Vec<f32> {
+        (0..7200)
+            .map(|i| {
+                let t = i as f32 / sr as f32;
+                let mut s = 0.0_f32;
+                for h in 1..=32 {
+                    if odd_only && h % 2 == 0 {
+                        continue;
+                    }
+                    let fh = h as f32 * f0;
+                    if fh < 10_500.0 {
+                        s += (2.0 * PI * fh * t).sin();
+                    }
+                }
+                s * 0.08
+            })
+            .collect()
+    };
+
+    let saw_feat = analyze_clip_pcm("saw", &make_clip(false), sr, 24, 0.80);
+    let odd_feat = analyze_clip_pcm("odd", &make_clip(true), sr, 24, 0.80);
+
+    let saw_raw = make_clip(false);
+    let odd_raw = make_clip(true);
+    let saw_sc = estimate_source_character(&[("saw", saw_raw.as_slice(), &saw_feat)], sr);
+    let odd_sc = estimate_source_character(&[("odd", odd_raw.as_slice(), &odd_feat)], sr);
+    let odd_voiced = odd_feat.frames.iter().filter(|f| f.voiced).count();
+    let odd_f0 = odd_feat.frames.iter().find(|f| f.voiced).map(|f| f.f0_hz);
+
+    assert!(
+        odd_sc.odd_even_balance > saw_sc.odd_even_balance + 0.30,
+        "expected odd-harmonic clip to yield higher odd_even_balance (odd={odd_sc:?} voiced={odd_voiced} f0={odd_f0:?} vs saw={saw_sc:?})"
+    );
+    assert!(
+        saw_sc.harmonic_tilt > 0.0,
+        "expected flat bright harmonic stack to yield positive harmonic_tilt, got {:.3}",
+        saw_sc.harmonic_tilt
+    );
+}

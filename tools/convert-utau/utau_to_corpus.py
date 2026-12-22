@@ -24,6 +24,7 @@ SINGLE_PHONE_MAP: dict[str, list[str]] = {
     "ん": ["N\\"],
     "a": ["A"],
     "ae": ["{"],
+    "ay": ["aI"],
     "b": ["b"],
     "ch": ["tS"],
     "d": ["d"],
@@ -32,12 +33,26 @@ SINGLE_PHONE_MAP: dict[str, list[str]] = {
     "h": ["h"],
     "k": ["k"],
     "l": ["l"],
+    "o": ["o"],
     "p": ["p"],
     "ry": ["4"],
     "sh": ["S"],
     "t": ["t"],
     "ts": ["ts"],
     "z": ["z"],
+}
+
+# Multi-phone sequences (ASCII CV, palatalized kana, and VV/VN transitions for diphone extraction).
+MULTI_PHONE_MAP: dict[str, list[str]] = {
+    "ce": ["s", "e"],
+    "zi": ["dZ", "i"],
+    "きゃ": ["k", "j", "a"], "きゅ": ["k", "j", "M"], "きょ": ["k", "j", "o"], "きぇ": ["k", "j", "e"],
+    "ぎゃ": ["g", "j", "a"], "ぎゅ": ["g", "j", "M"], "ぎょ": ["g", "j", "o"], "ぎぇ": ["g", "j", "e"],
+    "しゃ": ["S", "a"], "しゅ": ["S", "M"], "しょ": ["S", "o"], "しぇ": ["S", "e"],
+    "じゃ": ["dZ", "a"], "じゅ": ["dZ", "M"], "じょ": ["dZ", "o"], "じぇ": ["dZ", "e"],
+    "あい": ["a", "i"], "あう": ["a", "M"], "あえ": ["a", "e"], "あお": ["a", "o"], "あん": ["a", "N\\"],
+    "いう": ["i", "M"], "いえ": ["i", "e"], "いお": ["i", "o"], "いん": ["i", "N\\"],
+    "うえ": ["M", "e"], "うお": ["M", "o"], "えお": ["e", "o"],
 }
 
 # Standard Japanese CV kana -> (consonant_xsampa, vowel_xsampa).
@@ -124,7 +139,7 @@ def convert(dataset_dir: Path, project_dir: Path, sample_rate: int, base_lang: s
         # Skip special vocal-effect variants (growls, fry, breaths, compound strings).
         if any(ch in stem for ch in ("゛", "・", "_")) or stem.endswith("子音"):
             continue
-        if stem not in SINGLE_PHONE_MAP and stem not in CV_KANA_MAP:
+        if stem not in SINGLE_PHONE_MAP and stem not in CV_KANA_MAP and stem not in MULTI_PHONE_MAP:
             continue
 
         dur_ms = wav_duration_ms(wav_path)
@@ -196,6 +211,34 @@ def convert(dataset_dir: Path, project_dir: Path, sample_rate: int, base_lang: s
             )
             observed_set.add(cons)
             observed_set.add(vow)
+        elif stem in MULTI_PHONE_MAP:
+            seq = MULTI_PHONE_MAP[stem]
+            total = end_ms - start_ms
+            if total < 25.0 * len(seq):
+                continue
+            segs = []
+            if len(seq) == 2:
+                split_ms = min(max(start_ms + 25.0, start_ms + (preutt if preutt > 5.0 else total * 0.42)), end_ms - 35.0)
+                if split_ms <= start_ms + 12.0:
+                    continue
+                segs.append({"phone": seq[0], "start_ms": round(start_ms, 2), "end_ms": round(split_ms, 2)})
+                segs.append({"phone": seq[1], "start_ms": round(split_ms, 2), "end_ms": round(end_ms, 2)})
+            else:
+                step = total / len(seq)
+                for k, ph in enumerate(seq):
+                    s0 = start_ms + k * step
+                    s1 = start_ms + (k + 1) * step if k + 1 < len(seq) else end_ms
+                    segs.append({"phone": ph, "start_ms": round(s0, 2), "end_ms": round(s1, 2)})
+            clip_idx += 1
+            tag = "_".join(ph.replace("\\", "bs") for ph in seq)
+            clips.append(
+                {
+                    "id": f"multi_{clip_idx:03d}_{tag}",
+                    "wav": rel_wav,
+                    "segments": segs,
+                }
+            )
+            observed_set.update(seq)
 
     manifest = {
         "format": "ms_corpus",
