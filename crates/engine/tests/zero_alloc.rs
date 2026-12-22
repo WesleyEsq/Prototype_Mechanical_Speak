@@ -38,18 +38,8 @@ fn render_frame_performs_zero_heap_allocations() {
     let model = Arc::new(VoiceModel::from_json_str(STARTER_MODEL_JSON).expect("starter model"));
     let params = ProsodyParams::from_speaker(&model.speaker);
     let events = vec![
-        PhoneEvent {
-            phone: PhoneId::from_symbol("a").expect("a"),
-            duration_ms: 200.0,
-            f0_hz: 245.0,
-            gain_scale: 1.0,
-        },
-        PhoneEvent {
-            phone: PhoneId::SIL,
-            duration_ms: 100.0,
-            f0_hz: 245.0,
-            gain_scale: 1.0,
-        },
+        PhoneEvent::steady(PhoneId::from_symbol("a").expect("a"), 200.0, 245.0, 1.0),
+        PhoneEvent::steady(PhoneId::SIL, 100.0, 245.0, 1.0),
     ];
 
     let mut stream = UtteranceStream::new(model, events, params).expect("stream");

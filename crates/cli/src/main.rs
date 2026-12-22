@@ -109,6 +109,10 @@ fn run_render(args: &[String]) -> ExitCode {
                 Ok(n) => overrides.pitch_quantize = Some(n),
                 Err(code) => return code,
             },
+            ("--expressiveness", Some(v)) => match parse_f32_flag(flag, v) {
+                Ok(n) => overrides.expressiveness = Some(n),
+                Err(code) => return code,
+            },
             ("--speed", Some(v)) => match parse_f32_flag(flag, v) {
                 Ok(n) => overrides.speed = Some(n),
                 Err(code) => return code,
@@ -218,19 +222,9 @@ fn run_render(args: &[String]) -> ExitCode {
                 return ExitCode::from(2);
             };
             let duration_ms = dur_override.unwrap_or_else(|| model.base_duration_ms(phone));
-            evs.push(PhoneEvent {
-                phone,
-                duration_ms,
-                f0_hz: f0,
-                gain_scale: 1.0,
-            });
+            evs.push(PhoneEvent::steady(phone, duration_ms, f0, 1.0));
         }
-        evs.push(PhoneEvent {
-            phone: PhoneId::SIL,
-            duration_ms: 80.0,
-            f0_hz: f0,
-            gain_scale: 1.0,
-        });
+        evs.push(PhoneEvent::steady(PhoneId::SIL, 80.0, f0, 1.0));
         evs
     };
 
@@ -338,11 +332,12 @@ fn print_usage() {
          \t--model <path>         Voice model JSON (default: voices/mech_starter.msv.json)\n\
          \t--lang <en|ja|es>      Language for --text (default: model base_lang)\n\
          \t--show-phones          Print resolved X-SAMPA phone sequence\n\
-         \t--preset <name>        Emotion preset (neutral | robotic | soft)\n\
+         \t--preset <name>        Emotion preset (neutral | expressive | cheerful_high | cool_low | deadpan | soft | singing | robotic)\n\
          \t--f0 <hz>              Base pitch in Hz (--phones mode)\n\
          \t--dur <ms>             Override phone duration (--phones mode)\n\
          \t--pitch <-12..12>      Pitch shift in semitones\n\
          \t--quantize <0..1>      12-TET pitch quantization\n\
+         \t--expressiveness <0..2> Pitch & dynamic expressiveness scale\n\
          \t--speed <0.5..2.0>     Speaking speed multiplier\n\
          \t--volume <0..1.5>      Master output gain\n\
          \t--vibrato <0..1>       Vibrato depth\n\

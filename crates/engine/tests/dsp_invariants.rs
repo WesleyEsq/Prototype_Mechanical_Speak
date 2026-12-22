@@ -144,18 +144,8 @@ fn chunk_continuity_20ms_frames_match_contiguous_render() {
     let model = Arc::new(VoiceModel::from_json_str(STARTER_MODEL_JSON).expect("starter model"));
     let params = ProsodyParams::from_speaker(&model.speaker);
     let events = vec![
-        PhoneEvent {
-            phone: PhoneId::from_symbol("a").expect("a"),
-            duration_ms: 200.0,
-            f0_hz: 245.0,
-            gain_scale: 1.0,
-        },
-        PhoneEvent {
-            phone: PhoneId::from_symbol("i").expect("i"),
-            duration_ms: 200.0,
-            f0_hz: 260.0,
-            gain_scale: 1.0,
-        },
+        PhoneEvent::steady(PhoneId::from_symbol("a").expect("a"), 200.0, 245.0, 1.0),
+        PhoneEvent::steady(PhoneId::from_symbol("i").expect("i"), 200.0, 260.0, 1.0),
     ];
 
     let mut chunked_stream =
@@ -196,18 +186,8 @@ fn acoustic_target_vowel_has_audible_energy_and_accurate_f0() {
 
     let target_f0 = 240.0_f32;
     let events = vec![
-        PhoneEvent {
-            phone: PhoneId::from_symbol("a").expect("a"),
-            duration_ms: 300.0,
-            f0_hz: target_f0,
-            gain_scale: 1.0,
-        },
-        PhoneEvent {
-            phone: PhoneId::SIL,
-            duration_ms: 120.0,
-            f0_hz: target_f0,
-            gain_scale: 1.0,
-        },
+        PhoneEvent::steady(PhoneId::from_symbol("a").expect("a"), 300.0, target_f0, 1.0),
+        PhoneEvent::steady(PhoneId::SIL, 120.0, target_f0, 1.0),
     ];
 
     let mut stream = UtteranceStream::new(model, events, params).expect("stream");
@@ -281,12 +261,12 @@ fn vowel_spectral_envelopes_distinguish_a_and_i_and_keep_f0_rms_balanced() {
     let render_vowel = |sym: &str, f0: f32| -> Vec<f32> {
         let mut params = ProsodyParams::from_speaker(&model.speaker);
         params.breathiness = 0.0;
-        let events = vec![PhoneEvent {
-            phone: PhoneId::from_symbol(sym).expect("vowel"),
-            duration_ms: 200.0,
-            f0_hz: f0,
-            gain_scale: 1.0,
-        }];
+        let events = vec![PhoneEvent::steady(
+            PhoneId::from_symbol(sym).expect("vowel"),
+            200.0,
+            f0,
+            1.0,
+        )];
         let mut stream = UtteranceStream::new(Arc::clone(&model), events, params).expect("stream");
         let mut out = Vec::new();
         let mut frame = [0.0_f32; 480];
@@ -366,18 +346,8 @@ fn all_56_phones_render_cleanly_from_starter_model() {
     for (idx, &sym) in PHONE_SYMBOLS.iter().enumerate() {
         let phone = PhoneId::from_raw(idx as u8).expect("valid id");
         let events = vec![
-            PhoneEvent {
-                phone,
-                duration_ms: 140.0,
-                f0_hz: 240.0,
-                gain_scale: 1.0,
-            },
-            PhoneEvent {
-                phone: PhoneId::SIL,
-                duration_ms: 40.0,
-                f0_hz: 240.0,
-                gain_scale: 1.0,
-            },
+            PhoneEvent::steady(phone, 140.0, 240.0, 1.0),
+            PhoneEvent::steady(PhoneId::SIL, 40.0, 240.0, 1.0),
         ];
 
         let mut stream = UtteranceStream::new(Arc::clone(&model), events, params.clone())
@@ -412,12 +382,12 @@ fn voiced_vs_unvoiced_fricatives_separate_low_and_high_bands() {
     let render = |sym: &str| -> Vec<f32> {
         let mut params = ProsodyParams::from_speaker(&model.speaker);
         params.breathiness = 0.0;
-        let events = vec![PhoneEvent {
-            phone: PhoneId::from_symbol(sym).expect("phone"),
-            duration_ms: 200.0,
-            f0_hz: 240.0,
-            gain_scale: 1.0,
-        }];
+        let events = vec![PhoneEvent::steady(
+            PhoneId::from_symbol(sym).expect("phone"),
+            200.0,
+            240.0,
+            1.0,
+        )];
         let mut stream = UtteranceStream::new(Arc::clone(&model), events, params).expect("stream");
         let mut pcm = Vec::new();
         let mut frame = [0.0_f32; 480];
@@ -456,18 +426,8 @@ fn plosives_have_closure_dip_and_diphthongs_shift_formants() {
 
     // Plosive /k/ followed by /a/ should be quiet during closure and energetic during burst.
     let ka_events = vec![
-        PhoneEvent {
-            phone: PhoneId::from_symbol("k").expect("k"),
-            duration_ms: 90.0,
-            f0_hz: 240.0,
-            gain_scale: 1.0,
-        },
-        PhoneEvent {
-            phone: PhoneId::from_symbol("a").expect("a"),
-            duration_ms: 140.0,
-            f0_hz: 240.0,
-            gain_scale: 1.0,
-        },
+        PhoneEvent::steady(PhoneId::from_symbol("k").expect("k"), 90.0, 240.0, 1.0),
+        PhoneEvent::steady(PhoneId::from_symbol("a").expect("a"), 140.0, 240.0, 1.0),
     ];
     let mut stream = UtteranceStream::new(Arc::clone(&model), ka_events, params.clone()).expect("ka");
     let mut ka_pcm = Vec::new();
@@ -485,12 +445,12 @@ fn plosives_have_closure_dip_and_diphthongs_shift_formants() {
     );
 
     // Diphthong /aI/ starts near /a/ (strong 700..1600 Hz) and glides to /i/ (strong 2200..3500 Hz).
-    let ai_events = vec![PhoneEvent {
-        phone: PhoneId::from_symbol("aI").expect("aI"),
-        duration_ms: 260.0,
-        f0_hz: 240.0,
-        gain_scale: 1.0,
-    }];
+    let ai_events = vec![PhoneEvent::steady(
+        PhoneId::from_symbol("aI").expect("aI"),
+        260.0,
+        240.0,
+        1.0,
+    )];
     let mut ai_stream = UtteranceStream::new(model, ai_events, params).expect("aI");
     let mut ai_pcm = Vec::new();
     while !ai_stream.is_finished() {
@@ -521,12 +481,12 @@ fn parameter_sweeps_clarity_breathiness_warp_speed_volume() {
         params.shimmer = 0.0;
         params.metallic_resonance = 0.0;
         mutator(&mut params);
-        let events = vec![PhoneEvent {
-            phone: PhoneId::from_symbol("a").expect("a"),
-            duration_ms: 200.0,
-            f0_hz: 240.0,
-            gain_scale: 1.0,
-        }];
+        let events = vec![PhoneEvent::steady(
+            PhoneId::from_symbol("a").expect("a"),
+            200.0,
+            240.0,
+            1.0,
+        )];
         let mut stream = UtteranceStream::new(Arc::clone(&model), events, params).expect("stream");
         let mut pcm = Vec::new();
         let mut frame = [0.0_f32; 480];
@@ -622,12 +582,7 @@ fn no_subblock_click_discontinuities_across_syllable_transitions() {
             .iter()
             .map(|&sym| {
                 let phone = PhoneId::from_symbol(sym).expect("phone");
-                PhoneEvent {
-                    phone,
-                    duration_ms: model.base_duration_ms(phone),
-                    f0_hz: 245.0,
-                    gain_scale: 1.0,
-                }
+                PhoneEvent::steady(phone, model.base_duration_ms(phone), 245.0, 1.0)
             })
             .collect();
 
@@ -744,12 +699,12 @@ fn metallic_stage_colors_voiced_vowels_and_leaves_unvoiced_s_clean() {
         params.shimmer = 0.0;
         params.breathiness = 0.0;
         params.metallic_resonance = metallic;
-        let events = vec![PhoneEvent {
-            phone: PhoneId::from_symbol(sym).expect("phone"),
-            duration_ms: 200.0,
-            f0_hz: 245.0,
-            gain_scale: 1.0,
-        }];
+        let events = vec![PhoneEvent::steady(
+            PhoneId::from_symbol(sym).expect("phone"),
+            200.0,
+            245.0,
+            1.0,
+        )];
         let mut stream = UtteranceStream::new(Arc::clone(&model), events, params).expect("stream");
         let mut pcm = Vec::new();
         let mut frame = [0.0_f32; 480];
@@ -808,12 +763,12 @@ fn vibrato_jitter_shimmer_are_audible_and_deterministic() {
         params.vibrato_depth = 0.0;
         params.pitch_quantize = 0.0;
         mutator(&mut params);
-        let events = vec![PhoneEvent {
-            phone: PhoneId::from_symbol("a").expect("a"),
-            duration_ms: 400.0,
-            f0_hz: 245.0,
-            gain_scale: 1.0,
-        }];
+        let events = vec![PhoneEvent::steady(
+            PhoneId::from_symbol("a").expect("a"),
+            400.0,
+            245.0,
+            1.0,
+        )];
         let mut stream = UtteranceStream::new(Arc::clone(&model), events, params).expect("stream");
         let mut pcm = Vec::new();
         let mut frame = [0.0_f32; 480];
@@ -872,12 +827,12 @@ fn high_order_40_at_48khz_renders_sharp_deep_canyon_vowels_cleanly() {
     params.metallic_resonance = 0.6;
     params.clarity = 0.5;
 
-    let events = vec![PhoneEvent {
-        phone: PhoneId::from_symbol("i").unwrap(),
-        duration_ms: 220.0,
-        f0_hz: 277.36,
-        gain_scale: 1.0,
-    }];
+    let events = vec![PhoneEvent::steady(
+        PhoneId::from_symbol("i").unwrap(),
+        220.0,
+        277.36,
+        1.0,
+    )];
     let mut stream = UtteranceStream::new(arc, events, params).expect("48k order-40 stream");
     assert_eq!(stream.frame_samples(), 960);
 
@@ -942,12 +897,12 @@ fn metallic_comb_reinforces_integer_harmonics_without_inharmonic_subharmonics() 
     params.metallic_resonance = 0.90;
 
     let f0 = 250.0_f32;
-    let events = vec![PhoneEvent {
-        phone: PhoneId::from_symbol("a").unwrap(),
-        duration_ms: 260.0,
-        f0_hz: f0,
-        gain_scale: 1.0,
-    }];
+    let events = vec![PhoneEvent::steady(
+        PhoneId::from_symbol("a").unwrap(),
+        260.0,
+        f0,
+        1.0,
+    )];
     let mut stream = UtteranceStream::new(arc, events, params).expect("stream");
     let mut pcm = Vec::new();
     let mut frame = [0.0_f32; 480];
@@ -1008,11 +963,13 @@ fn voiced_source_character_controls_shape_harmonics_and_brightness() {
         open_quotient: 0.50,
         harmonic_tilt: 0.0,
         odd_even_balance: 0.0,
+        harmonic_rolloff_hz: 0.0,
     });
     let hollow = render(SourceParams {
         open_quotient: 0.50,
         harmonic_tilt: 0.0,
         odd_even_balance: 0.85,
+        harmonic_rolloff_hz: 0.0,
     });
     let odd_even_ratio_db = |sig: &[f32]| -> f32 {
         let odd = dft_power(sig, 3.0 * f0) + dft_power(sig, 5.0 * f0) + dft_power(sig, 7.0 * f0);
@@ -1029,11 +986,13 @@ fn voiced_source_character_controls_shape_harmonics_and_brightness() {
         open_quotient: 0.72,
         harmonic_tilt: -0.75,
         odd_even_balance: 0.0,
+        harmonic_rolloff_hz: 0.0,
     });
     let razor = render(SourceParams {
         open_quotient: 0.25,
         harmonic_tilt: 0.80,
         odd_even_balance: 0.0,
+        harmonic_rolloff_hz: 0.0,
     });
     let brightness_db = |sig: &[f32]| -> f32 {
         let lo = band_power(sig, sr, 400.0, 1800.0) / 1400.0;
@@ -1097,18 +1056,8 @@ fn vowel_onset_attack_bite_creates_crisper_initial_punch() {
         p.jitter = 0.0;
         p.shimmer = 0.0;
         let evs = vec![
-            PhoneEvent {
-                phone: PhoneId::SIL,
-                duration_ms: 40.0,
-                f0_hz: 260.0,
-                gain_scale: 1.0,
-            },
-            PhoneEvent {
-                phone: PhoneId::from_symbol("a").unwrap(),
-                duration_ms: 220.0,
-                f0_hz: 260.0,
-                gain_scale: 1.0,
-            },
+            PhoneEvent::steady(PhoneId::SIL, 40.0, 260.0, 1.0),
+            PhoneEvent::steady(PhoneId::from_symbol("a").unwrap(), 220.0, 260.0, 1.0),
         ];
         let mut stream = UtteranceStream::new(arc, evs, p).expect("stream");
         let mut pcm = Vec::new();
@@ -1157,4 +1106,156 @@ fn speaker_extended_fields_round_trip_and_validate() {
     let mut bad = model;
     bad.speaker.harmonic_tilt = f32::NAN;
     assert!(matches!(bad.validate(), Err(EngineError::InvalidModel(_))));
+}
+
+#[test]
+fn harmonic_rolloff_purifies_upper_fizz_while_preserving_vowel_core() {
+    use ms_engine::dsp::{SourceParams, VoicedSource};
+
+    let sr = 24_000_u32;
+    let f0 = 278.0_f32;
+    let render_src = |rolloff_hz: f32| -> Vec<f32> {
+        let mut src = VoicedSource::with_sample_rate(sr);
+        let sp = SourceParams {
+            open_quotient: 0.45,
+            harmonic_tilt: 0.0,
+            odd_even_balance: 0.35,
+            harmonic_rolloff_hz: rolloff_hz,
+        };
+        let mut out = Vec::with_capacity(4800);
+        for _ in 0..4800 {
+            out.push(src.next_sample_shaped(f0, sr as f32, 0.85, sp));
+        }
+        out[1200..].to_vec()
+    };
+
+    let raw = render_src(0.0);
+    let pure = render_src(5500.0);
+
+    let raw_core = band_power(&raw, sr as f32, 250.0, 4200.0);
+    let pure_core = band_power(&pure, sr as f32, 250.0, 4200.0);
+    let raw_fizz = band_power(&raw, sr as f32, 7500.0, 11_500.0);
+    let pure_fizz = band_power(&pure, sr as f32, 7500.0, 11_500.0);
+
+    // Core vowel harmonics stay strong while >7.5 kHz harsh sawtooth fizz drops dramatically.
+    assert!(
+        pure_core > 0.65 * raw_core,
+        "harmonic_rolloff_hz over-damped 0.25..4.2 kHz core: raw={raw_core:.5}, pure={pure_core:.5}"
+    );
+    assert!(
+        pure_fizz < 0.25 * raw_fizz,
+        "expected harmonic_rolloff_hz=5500 to cut >7.5 kHz fizz by >= 6 dB: raw={raw_fizz:.5}, pure={pure_fizz:.5}"
+    );
+}
+
+#[test]
+fn pitch_adaptive_register_tuning_adapts_high_and_low_registers_cleanly() {
+    use ms_engine::dsp::register_adaptation;
+    use ms_engine::RegisterParams;
+
+    let reg = RegisterParams {
+        ref_f0_hz: 278.0,
+        high_tract_warp: -0.06,
+        low_tract_warp: -0.07,
+        high_tilt: -0.25,
+        low_tilt: 0.16,
+    };
+
+    // At reference F0, adaptation is 0.
+    let (w_ref, t_ref) = register_adaptation(278.0, &reg, 278.0);
+    assert!(w_ref.abs() < 1e-4 && t_ref.abs() < 1e-4);
+
+    // High register (+8 st ~ 441 Hz): stabilizes core with negative warp and softer tilt.
+    let (w_hi, t_hi) = register_adaptation(441.3, &reg, 278.0);
+    assert!(w_hi < -0.04, "expected negative high-register core warp, got {w_hi}");
+    assert!(t_hi < -0.18, "expected softer high-register tilt, got {t_hi}");
+
+    // Low register (-6 st ~ 197 Hz): deepens vocal tract and firms low-register presence.
+    let (w_lo, t_lo) = register_adaptation(196.6, &reg, 278.0);
+    assert!(w_lo < -0.05, "expected downward low-register warp, got {w_lo}");
+    assert!(t_lo > 0.10, "expected firmer low-register tilt, got {t_lo}");
+
+    // End-to-end synthesis at high (+7 st) vs neutral (0 st) vs low (-5 st) stays stable,
+    // click-free, balanced, and reflects register tilt adaptation.
+    let mut model = VoiceModel::from_json_str(STARTER_MODEL_JSON).expect("starter");
+    model.speaker.register = reg;
+    model.speaker.harmonic_rolloff_hz = 6200.0;
+    let arc = Arc::new(model);
+
+    for shift in [-5.0_f32, 0.0, 7.0] {
+        let mut p = ProsodyParams::from_speaker(&arc.speaker);
+        p.pitch_shift_semitones = shift;
+        p.pitch_quantize = 0.0;
+        let events = vec![
+            PhoneEvent::steady(PhoneId::from_symbol("a").unwrap(), 180.0, 278.0, 1.0),
+            PhoneEvent::steady(PhoneId::from_symbol("i").unwrap(), 180.0, 278.0, 1.0),
+        ];
+        let mut stream = UtteranceStream::new(Arc::clone(&arc), events, p).expect("stream");
+        let mut pcm = Vec::new();
+        let mut frame = [0.0_f32; 480];
+        while !stream.is_finished() {
+            let n = stream.render_frame(&mut frame);
+            pcm.extend_from_slice(&frame[..n]);
+        }
+        assert!(pcm.iter().all(|s| s.is_finite() && s.abs() <= 1.0));
+        let rms = (pcm.iter().map(|&s| s * s).sum::<f32>() / pcm.len() as f32).sqrt();
+        assert!(
+            rms > 0.02 && rms < 0.75,
+            "unbalanced RMS at pitch_shift={shift}: {rms}"
+        );
+    }
+}
+
+#[test]
+fn pure_synthetic_voice_keeps_crisp_f2_f3_clarity_at_low_metallic_resonance() {
+    let mut model = VoiceModel::from_json_str(STARTER_MODEL_JSON).expect("starter");
+    model.speaker.metallic_source_mix = 0.92;
+    model.speaker.harmonic_tilt = 0.05;
+    model.speaker.harmonic_rolloff_hz = 7_800.0;
+    model.speaker.metallic_comb_gain = 0.0;
+    model.speaker.chassis_mix = 0.0;
+    let arc = Arc::new(model);
+
+    let render_e = |metallic: f32, clarity: f32| -> f32 {
+        let mut params = ProsodyParams::from_speaker(&arc.speaker);
+        params.metallic_resonance = metallic;
+        params.clarity = clarity;
+        params.breathiness = 0.0;
+        params.pitch_quantize = 0.0;
+        params.jitter = 0.0;
+        params.shimmer = 0.0;
+
+        let events = vec![PhoneEvent::steady(
+            PhoneId::from_symbol("e").unwrap(),
+            220.0,
+            278.0,
+            1.0,
+        )];
+        let mut stream = UtteranceStream::new(Arc::clone(&arc), events, params).expect("stream");
+        let mut pcm = Vec::new();
+        let mut frame = [0.0_f32; 480];
+        while !stream.is_finished() {
+            let n = stream.render_frame(&mut frame);
+            pcm.extend_from_slice(&frame[..n]);
+        }
+        let steady = &pcm[1920..4560];
+        let p_lo = band_power(steady, 24_000.0, 200.0, 1000.0);
+        let p_f23 = band_power(steady, 24_000.0, 1200.0, 4200.0);
+        10.0 * (p_f23 / p_lo.max(1e-12)).log10()
+    };
+
+    let low_metal_dry = render_e(0.18, 0.0);
+    let low_metal_clear = render_e(0.18, 0.75);
+    let hi_metal_clear = render_e(0.85, 0.75);
+
+    // 1. Clarity boosts F2/F3 vocal presence decisively (+4.5 dB or more) without needing comb ringing.
+    assert!(
+        low_metal_clear - low_metal_dry > 4.5,
+        "expected clarity=0.75 to lift 1.2..4.2 kHz vocal presence by > 4.5 dB: dry={low_metal_dry:.2}, clear={low_metal_clear:.2}"
+    );
+    // 2. Lowering metallic_resonance on a pure synthetic voice causes zero hidden muffling (< 0.5 dB diff).
+    assert!(
+        (hi_metal_clear - low_metal_clear).abs() < 0.5,
+        "lowering metallic_resonance must not muffle VoicedSource: low={low_metal_clear:.2}, hi={hi_metal_clear:.2}"
+    );
 }

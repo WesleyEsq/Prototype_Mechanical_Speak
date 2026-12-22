@@ -184,6 +184,60 @@ fn default_comb_damp() -> f32 {
     0.25
 }
 
+/// Default runtime expressiveness scale (`1.0` = charismatic default, `0.0` = flat/deadpan).
+fn default_expressiveness() -> f32 {
+    1.0
+}
+
+/// Pitch-adaptive high/low vocal-tract and spectral-tilt register tuning (`REQ-02`, `REQ-03`).
+///
+/// Analogous to UTAU `g`-flag tuning: as instantaneous `F0` shifts above or below `ref_f0_hz`,
+/// applies smooth bounded vocal-tract core stabilization and upper-harmonic tilt compensation so
+/// soaring highs stay full/never shrill and cool lows stay grounded/never muddy.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct RegisterParams {
+    /// Reference F0 anchor in Hz (`<= 0.0` falls back to `speaker.f0_mean_hz`).
+    pub ref_f0_hz: f32,
+    /// Vocal-tract warp offset reached at `+8` semitones above `ref_f0_hz` (`-0.25..=0.25`).
+    pub high_tract_warp: f32,
+    /// Vocal-tract warp offset reached at `-6` semitones below `ref_f0_hz` (`-0.25..=0.25`).
+    pub low_tract_warp: f32,
+    /// Harmonic tilt offset reached at `+8` semitones above `ref_f0_hz` (`-0.60..=0.60`).
+    pub high_tilt: f32,
+    /// Harmonic tilt offset reached at `-6` semitones below `ref_f0_hz` (`-0.60..=0.60`).
+    pub low_tilt: f32,
+}
+
+impl Default for RegisterParams {
+    /// Neutral no-op defaults so legacy v1 `.msv.json` files without a `register` block
+    /// retain exact historical vocal-tract behavior.
+    fn default() -> Self {
+        Self {
+            ref_f0_hz: 0.0,
+            high_tract_warp: 0.0,
+            low_tract_warp: 0.0,
+            high_tilt: 0.0,
+            low_tilt: 0.0,
+        }
+    }
+}
+
+impl RegisterParams {
+    /// Recommended pitch-adaptive register tuning anchored at `ref_f0_hz`:
+    /// gently stabilizes high-register core (preventing thinness/shrillness) and
+    /// deepens/firms low-register body (preventing hollowness/muddiness).
+    pub fn charismatic(ref_f0_hz: f32) -> Self {
+        Self {
+            ref_f0_hz,
+            high_tract_warp: -0.03,
+            low_tract_warp: -0.04,
+            high_tilt: -0.08,
+            low_tilt: 0.18,
+        }
+    }
+}
+
 /// Per-speaker prosodic character defaults (nested optional block in `.msv.json`).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -194,12 +248,16 @@ pub struct ProsodyStyle {
     pub declination_st: f32,
     /// Lexical primary stress hill height in semitones (`0.0..=5.0`, default `1.5`).
     pub stress_boost_st: f32,
+    /// Exclamation phrase lift and peak accent boost in semitones (`0.0..=6.0`, default `2.6`).
+    pub exclamation_boost_st: f32,
     /// Phrase-final question rise in semitones (`0.0..=8.0`, default `3.2`).
     pub question_rise_st: f32,
     /// Optional brief pitch scoop on vowel onset after silence/consonants (`-3.0..=2.0` st).
     pub onset_scoop_st: f32,
     /// Transient amplitude bite on voiced vowel onsets (`0.0..=1.0`, default `0.0`).
     pub attack_bite: f32,
+    /// Syllable & phrase dynamic loudness contrast (`0.0..=1.0`, default `0.38`).
+    pub dynamic_range: f32,
     /// F0 contour smoothing passes (`0..=4`; fewer passes keep crisper anime/synth steps).
     pub smooth_passes: u8,
 }
@@ -210,9 +268,11 @@ impl Default for ProsodyStyle {
             pitch_range_scale: 1.0,
             declination_st: 2.0,
             stress_boost_st: 1.5,
+            exclamation_boost_st: 2.6,
             question_rise_st: 3.2,
             onset_scoop_st: 0.0,
             attack_bite: 0.0,
+            dynamic_range: 0.38,
             smooth_passes: 2,
         }
     }
@@ -240,15 +300,23 @@ pub struct SpeakerParams {
     pub odd_even_balance: f32,
     #[serde(default)]
     pub voiced_ap_floor: f32,
+    /// Optional voiced-source upper harmonic smoothing corner in Hz (`0.0` = disabled,
+    /// `2500..=12000 Hz` gently strips harsh non-vocal sawtooth fizz for sine-pure clarity).
+    #[serde(default)]
+    pub harmonic_rolloff_hz: f32,
     pub chassis_freqs_hz: [f32; 2],
     pub chassis_bw_hz: [f32; 2],
     pub chassis_mix: f32,
     pub default_pitch_quantize: f32,
+    #[serde(default = "default_expressiveness")]
+    pub default_expressiveness: f32,
     pub default_jitter: f32,
     pub default_shimmer: f32,
     pub default_breathiness: f32,
     pub default_clarity: f32,
     pub default_metallic_resonance: f32,
+    #[serde(default)]
+    pub register: RegisterParams,
     #[serde(default)]
     pub prosody: ProsodyStyle,
 }
@@ -342,6 +410,8 @@ pub struct DiphoneEntry {
 pub struct ProsodyOverrides {
     pub pitch_shift_semitones: Option<f32>,
     pub pitch_quantize: Option<f32>,
+    #[serde(default)]
+    pub expressiveness: Option<f32>,
     pub speed: Option<f32>,
     pub volume: Option<f32>,
     pub vibrato_depth: Option<f32>,
@@ -360,6 +430,7 @@ pub struct ProsodyParams {
     pub emotion_preset: Option<String>,
     pub pitch_shift_semitones: f32,
     pub pitch_quantize: f32,
+    pub expressiveness: f32,
     pub speed: f32,
     pub volume: f32,
     pub vibrato_depth: f32,
@@ -379,6 +450,7 @@ impl ProsodyParams {
             emotion_preset: Some("neutral".to_owned()),
             pitch_shift_semitones: 0.0,
             pitch_quantize: speaker.default_pitch_quantize,
+            expressiveness: speaker.default_expressiveness,
             speed: 1.0,
             volume: 1.0,
             vibrato_depth: 0.0,
@@ -427,6 +499,9 @@ impl ProsodyParams {
         if let Some(v) = ov.pitch_quantize {
             self.pitch_quantize = v;
         }
+        if let Some(v) = ov.expressiveness {
+            self.expressiveness = v;
+        }
         if let Some(v) = ov.speed {
             self.speed = v;
         }
@@ -465,6 +540,7 @@ impl ProsodyParams {
             emotion_preset: self.emotion_preset,
             pitch_shift_semitones: clamp_finite(self.pitch_shift_semitones, -12.0, 12.0, 0.0),
             pitch_quantize: clamp_finite(self.pitch_quantize, 0.0, 1.0, 0.0),
+            expressiveness: clamp_finite(self.expressiveness, 0.0, 2.0, 1.0),
             speed: clamp_finite(self.speed, 0.5, 2.0, 1.0),
             volume: clamp_finite(self.volume, 0.0, 1.5, 1.0),
             vibrato_depth: clamp_finite(self.vibrato_depth, 0.0, 1.0, 0.0),
@@ -699,23 +775,32 @@ fn validate_speaker(s: &SpeakerParams) -> Result<(), EngineError> {
         s.harmonic_tilt,
         s.odd_even_balance,
         s.voiced_ap_floor,
+        s.harmonic_rolloff_hz,
         s.chassis_freqs_hz[0],
         s.chassis_freqs_hz[1],
         s.chassis_bw_hz[0],
         s.chassis_bw_hz[1],
         s.chassis_mix,
         s.default_pitch_quantize,
+        s.default_expressiveness,
         s.default_jitter,
         s.default_shimmer,
         s.default_breathiness,
         s.default_clarity,
         s.default_metallic_resonance,
+        s.register.ref_f0_hz,
+        s.register.high_tract_warp,
+        s.register.low_tract_warp,
+        s.register.high_tilt,
+        s.register.low_tilt,
         s.prosody.pitch_range_scale,
         s.prosody.declination_st,
         s.prosody.stress_boost_st,
+        s.prosody.exclamation_boost_st,
         s.prosody.question_rise_st,
         s.prosody.onset_scoop_st,
         s.prosody.attack_bite,
+        s.prosody.dynamic_range,
     ]
     .iter()
     .all(|v| v.is_finite());

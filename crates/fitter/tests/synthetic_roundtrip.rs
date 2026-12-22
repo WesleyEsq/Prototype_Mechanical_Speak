@@ -165,12 +165,7 @@ fn synthetic_round_trip_recovers_timbre_warp_vowels_and_exports_valid_multilingu
         let mut cursor_ms = 0.0_f32;
         for &(sym, dur_ms) in seq {
             let pid = PhoneId::from_symbol(sym).expect("phone");
-            events.push(PhoneEvent {
-                phone: pid,
-                duration_ms: dur_ms,
-                f0_hz: gt_f0,
-                gain_scale: 1.0,
-            });
+            events.push(PhoneEvent::steady(pid, dur_ms, gt_f0, 1.0));
             if sym != "SIL" {
                 segs.push(CorpusSegment {
                     phone: sym.to_owned(),
@@ -249,6 +244,47 @@ fn synthetic_round_trip_recovers_timbre_warp_vowels_and_exports_valid_multilingu
         fitted.speaker.tract_warp
     );
 
+    // Pure synthetic voices must export restrained metallic/quantize defaults, pitch-adaptive
+    // register tuning, and the full 8-mode charismatic preset bank.
+    assert!(
+        fitted.speaker.default_pitch_quantize <= 0.15,
+        "expected smooth charismatic default_pitch_quantize <= 0.15, got {}",
+        fitted.speaker.default_pitch_quantize
+    );
+    assert!(
+        fitted.speaker.default_metallic_resonance <= 0.30,
+        "expected restrained default_metallic_resonance <= 0.30, got {}",
+        fitted.speaker.default_metallic_resonance
+    );
+    assert!(
+        fitted.speaker.chassis_mix <= 0.16 && fitted.speaker.metallic_comb_damp >= 0.20,
+        "expected non-tin-can chassis/comb defaults, got chassis_mix={}, damp={}",
+        fitted.speaker.chassis_mix,
+        fitted.speaker.metallic_comb_damp
+    );
+    assert!(
+        (fitted.speaker.register.ref_f0_hz - gt_f0).abs() <= 5.0
+            && fitted.speaker.register.high_tract_warp < 0.0
+            && fitted.speaker.register.low_tract_warp < 0.0,
+        "expected pitch-adaptive register tuning anchored at f0_mean_hz, got {:?}",
+        fitted.speaker.register
+    );
+    for preset in [
+        "neutral",
+        "expressive",
+        "cheerful_high",
+        "cool_low",
+        "deadpan",
+        "soft",
+        "singing",
+        "robotic",
+    ] {
+        assert!(
+            fitted.emotion_presets.contains_key(preset),
+            "missing required charismatic preset '{preset}'"
+        );
+    }
+
     // Check vowel spectral envelope recovery (LSD) against ground truth.
     // At F0 = 277 Hz (harmonic spacing 277 Hz) through 16-bit WAV + 5-band excitation,
     // expect every vowel < 5.0 dB and 5-vowel mean < 4.0 dB.
@@ -266,6 +302,11 @@ fn synthetic_round_trip_recovers_timbre_warp_vowels_and_exports_valid_multilingu
         );
         let fitted_phone = fitted.phones.get(sym).expect("observed vowel in model");
         assert!(fitted_phone.observed, "vowel /{sym}/ must be marked observed");
+        assert!(
+            fitted_phone.aperiodicity[2] <= 0.18 && fitted_phone.aperiodicity[3] <= 0.22,
+            "pure synthetic vowel /{sym}/ poisoned with upper-band noise: {:?}",
+            fitted_phone.aperiodicity
+        );
         let lsd = lsd_db_between_lsps(
             &gt_warped[..fitted.lsp_order],
             &fitted_phone.lsp_steady,
@@ -282,6 +323,25 @@ fn synthetic_round_trip_recovers_timbre_warp_vowels_and_exports_valid_multilingu
         mean_lsd < 4.0,
         "mean 5-vowel spectral LSD too high: {mean_lsd:.2} dB"
     );
+
+    // Check observed consonant intelligibility guardrails (crisp audible sibilants & tight bursts).
+    for sib in ["s", "S"] {
+        let p = fitted.phones.get(sib).expect("sibilant");
+        assert!(
+            (-7.0..=-3.0).contains(&p.gain_db),
+            "sibilant /{sib}/ gain_db out of crisp intelligible window (-7..-3 dB): {:.2}",
+            p.gain_db
+        );
+    }
+    for stop in ["p", "t", "k"] {
+        let p = fitted.phones.get(stop).expect("plosive");
+        assert!(
+            (-5.5..=-1.0).contains(&p.gain_db) && p.burst_duration_ms <= 16.5,
+            "plosive /{stop}/ should be crisp and audible: gain={:.2} dB, burst={:.1} ms",
+            p.gain_db,
+            p.burst_duration_ms
+        );
+    }
 
     // Check unobserved cross-lingual phones (e.g. English /T/ and Spanish /rr/) are projected.
     for unobserved in ["T", "D", "rr", "x"] {

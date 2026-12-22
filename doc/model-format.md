@@ -54,23 +54,34 @@ ASCII X-SAMPA symbols used uniformly across G2P (`en`/`ja`/`es`), `ms_engine`, `
     "harmonic_tilt": 0.0,
     "odd_even_balance": 0.0,
     "voiced_ap_floor": 0.0,
+    "harmonic_rolloff_hz": 6800.0,
     "chassis_freqs_hz": [1650.0, 3150.0],
     "chassis_bw_hz": [240.0, 360.0],
-    "chassis_mix": 0.18,
-    "default_pitch_quantize": 0.35,
-    "default_jitter": 0.08,
-    "default_shimmer": 0.08,
-    "default_breathiness": 0.12,
+    "chassis_mix": 0.10,
+    "default_pitch_quantize": 0.08,
+    "default_expressiveness": 1.0,
+    "default_jitter": 0.04,
+    "default_shimmer": 0.04,
+    "default_breathiness": 0.04,
     "default_clarity": 0.65,
-    "default_metallic_resonance": 0.55,
+    "default_metallic_resonance": 0.22,
+    "register": {
+      "ref_f0_hz": 278.0,
+      "high_tract_warp": -0.04,
+      "low_tract_warp": -0.05,
+      "high_tilt": -0.18,
+      "low_tilt": 0.12
+    },
     "prosody": {
-      "pitch_range_scale": 1.0,
-      "declination_st": 2.0,
-      "stress_boost_st": 1.5,
-      "question_rise_st": 3.2,
-      "onset_scoop_st": 0.0,
-      "attack_bite": 0.0,
-      "smooth_passes": 2
+      "pitch_range_scale": 1.35,
+      "declination_st": 1.8,
+      "stress_boost_st": 2.4,
+      "exclamation_boost_st": 3.0,
+      "question_rise_st": 4.8,
+      "onset_scoop_st": -1.2,
+      "attack_bite": 0.28,
+      "dynamic_range": 0.45,
+      "smooth_passes": 1
     }
   },
   "phones": {
@@ -107,16 +118,61 @@ ASCII X-SAMPA symbols used uniformly across G2P (`en`/`ja`/`es`), `ms_engine`, `
   },
   "emotion_presets": {
     "neutral": {},
-    "robotic": {
-      "pitch_quantize": 0.90,
-      "metallic_resonance": 0.85,
-      "jitter": 0.02,
-      "shimmer": 0.02
+    "expressive": {
+      "expressiveness": 1.45,
+      "pitch_shift_semitones": 1.5,
+      "pitch_quantize": 0.0,
+      "vibrato_depth": 0.14
+    },
+    "cheerful_high": {
+      "pitch_shift_semitones": 5.0,
+      "expressiveness": 1.5,
+      "pitch_quantize": 0.0,
+      "speed": 1.06,
+      "clarity": 0.72,
+      "metallic_resonance": 0.22
+    },
+    "cool_low": {
+      "pitch_shift_semitones": -4.0,
+      "expressiveness": 0.75,
+      "pitch_quantize": 0.08,
+      "speed": 0.94,
+      "clarity": 0.68,
+      "metallic_resonance": 0.25
+    },
+    "deadpan": {
+      "pitch_shift_semitones": -2.0,
+      "expressiveness": 0.30,
+      "pitch_quantize": 0.25,
+      "vibrato_depth": 0.0,
+      "metallic_resonance": 0.28
     },
     "soft": {
-      "breathiness": 0.40,
-      "metallic_resonance": 0.20,
-      "clarity": 0.45
+      "expressiveness": 0.85,
+      "pitch_quantize": 0.0,
+      "breathiness": 0.22,
+      "metallic_resonance": 0.10,
+      "clarity": 0.48,
+      "vibrato_depth": 0.18
+    },
+    "singing": {
+      "pitch_shift_semitones": 4.0,
+      "expressiveness": 1.25,
+      "pitch_quantize": 0.80,
+      "vibrato_depth": 0.35,
+      "vibrato_rate_hz": 5.8,
+      "clarity": 0.75,
+      "metallic_resonance": 0.25
+    },
+    "robotic": {
+      "expressiveness": 0.35,
+      "pitch_quantize": 0.95,
+      "metallic_resonance": 0.82,
+      "clarity": 0.78,
+      "breathiness": 0.0,
+      "jitter": 0.0,
+      "shimmer": 0.0,
+      "vibrato_depth": 0.0
     }
   }
 }
@@ -131,7 +187,10 @@ ASCII X-SAMPA symbols used uniformly across G2P (`en`/`ja`/`es`), `ms_engine`, `
   - `harmonic_tilt` (`-1.0..=1.0`, default `0.0`; positive boosts upper harmonics for sharper buzz, negative warms).
   - `odd_even_balance` (`0.0..=1.0`, default `0.0`; blends PolyBLEP saw impulse with bipolar duty-cycle pulse for hollow/odd-harmonic character).
   - `voiced_ap_floor` (`0.0..=0.25`, default `0.0`; pure synthetic voices keep `0.0` so harmonics stay razor-clean).
-  - `prosody`: optional `ProsodyStyle` (`pitch_range_scale`, `declination_st`, `stress_boost_st`, `question_rise_st`, `onset_scoop_st`, `attack_bite`, `smooth_passes`).
+  - `harmonic_rolloff_hz` (`2500.0..=12000.0`, default `0.0` = disabled; gentle voiced-source low-pass corner removing harsh non-vocal upper sawtooth fizz while preserving sine-pure vowel clarity).
+  - `default_expressiveness` (`0.0..=2.0`, default `1.0`; baseline dynamic/intonation expressiveness when not overridden by preset or request).
+  - `register`: optional `RegisterParams` (`ref_f0_hz`, `high_tract_warp`, `low_tract_warp`, `high_tilt`, `low_tilt`) for pitch-adaptive high/low vocal-tract and spectral core stabilization.
+  - `prosody`: optional `ProsodyStyle` (`pitch_range_scale`, `declination_st`, `stress_boost_st`, `exclamation_boost_st`, `question_rise_st`, `onset_scoop_st`, `attack_bite`, `dynamic_range`, `smooth_passes`).
 - `aperiodicity_bands`: Fixed `5` for `version: 1` (values in `[0.0, 1.0]`).
 - `phones`: Keyed by exact X-SAMPA symbol string (`0..=55` above); all 56 phones must be present after load (unlisted entries fall back to built-in canonical LSP priors warped by `speaker.tract_warp` so starter hand-authored models can be concise!). **Special phones `SIL` and `BR` also carry valid strictly ordered neutral LSP vectors** so model validation remains uniform without special-case exemptions.
 - `lsp_glide`: Optional end-of-phone LSP vector (used for diphthongs `eI`, `aI`, `OI`, `aU`, `oU` and transition-heavy segments).

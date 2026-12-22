@@ -3,13 +3,17 @@
 - **Covers:** `REQ-01`, `REQ-02`, `REQ-03`, `REQ-07`, `NFR-01`, `NFR-05`, `NFR-06`
 - **Parent:** `doc/srs.md`
 
-## 1. Design Philosophy: Pleasant + Mechanical (No Neural Net)
-Classic 1980s LPC sounds harsh and muffled because it uses raw impulse trains, binary voiced/unvoiced switches, and unshaped filters. **Mechanical_Speak** uses **modern non-neural speech codec techniques** (inspired by CELP/SILK and WORLD-style parametric vocoders) paired with controllable Adachi Rei–style metallic coloration:
+## 1. Design Philosophy: Charismatic Synthetic Personality (No Neural Net)
+Classic 1980s LPC sounds lifeless and harsh because it pairs raw buzzy impulse trains with flat monotone pitch and brick-wall amplitude envelopes. Conversely, piling heavy comb filters and aggressive pitch quantization onto a voicebank turns it into a hollow tin-can vocoder instead of a charismatic synthetic character.
 
-1. **LSP (Line Spectral Pairs) vocal-tract filter** — guaranteed stable, smooth interpolation across phonemes, captures realistic vocal-tract curves of high-pitched synthetic voicebanks.
-2. **5-band mixed excitation** — blends periodic harmonic pulse/saw energy with shaped noise **independently per frequency band**, keeping vowels crisp while giving consonants and breath natural air.
-3. **Adaptive spectral postfilter** — subtle CELP-style formant sharpening + tilt correction that removes LPC "muffle" and makes speech genuinely nice to listen to.
-4. **Consonant-safe metallic stage** — keytracked comb and subtle chassis resonance are automatically ducked on unvoiced/transient phones so speech stays crisp and intelligible.
+**Mechanical_Speak** aims for a deliberate step back from neural realism paired with a major leap forward in **style, personality, crystalline tone, and expressive musicality**—benchmarked against **Adachi Rei** (pure additive sine-wave vowel clarity, crisp percussive consonants, wide high-to-low register agility, and expressive pitch/dynamic phrasing):
+
+1. **LSP (Line Spectral Pairs) vocal-tract filter** — guaranteed stable, smooth interpolation across phonemes, capturing sculpted vocal-tract curves and deep inter-formant canyons of pure synthetic voicebanks.
+2. **Crystalline 5-band mixed excitation** — blends low-crest, clean harmonic excitation with shaped noise **independently per frequency band**, preserving glass-clear vowels and natural upper rolloff (without harsh `> 6 kHz` sawtooth fizz) while giving consonants crisp percussive bite.
+3. **Adaptive spectral postfilter** — CELP-style formant sharpening + tilt correction that removes LPC "muffle" without flattening dynamic loudness arcs.
+4. **Pitch-adaptive high/low register coupling** — continuously adapts vocal-tract core (`tract_warp`), glottal warmth, and upper-harmonic tilt as `F0` moves into high (`> 340 Hz`) or low (`< 245 Hz`) registers (analogous to UTAU `g`-flag tuning), keeping soaring highs ringing/never shrill and cool lows grounded/never muddy.
+5. **Expressive prosody & dynamic contour engine** — intra-syllable pitch curves (onset scoops, melodic peaks, portamento glides), syllable/phrase loudness arcs, exclamation/question/statement melodies, and charismatic personality presets.
+6. **Subtle, consonant-safe metallic stage** — optional keytracked comb and chassis resonance kept restrained by default (so pure synthetic voices stay crystal-clear) and dialable upward for overt mechanical/sci-fi styles, always ducked on unvoiced consonants.
 
 ## 2. Framing & Control Rates
 - **Audio rates:** `24_000 Hz` default (`480` samples / `20 ms` frame) or `48_000 Hz` (`960` samples / `20 ms` frame), matching Opus native framing with zero resampling.
@@ -24,18 +28,28 @@ Maps UTF-8 input into `Vec<PhoneEvent>` over the 56-phone inventory (`doc/model-
 ### Runtime `ProsodyParams` Contract
 | Field | Range | Default | Effect |
 | :--- | :--- | :--- | :--- |
-| `emotion_preset` | `Option<String>` | `"neutral"` | Absolute override values merged in order: `speaker` defaults → `emotion_preset` overrides → request `ProsodyParams` overrides |
-| `pitch_shift_semitones` | `[-12.0, +12.0]` | `0.0` | Global `F0` transposition |
-| `pitch_quantize` | `[0.0, 1.0]` | model default | Blends smooth `F0` glide (`0.0`) with 12-TET semitone steps (`1.0`) |
+| `emotion_preset` | `Option<String>` | `"neutral"` | Absolute override values merged in order: `speaker` defaults → `emotion_preset` overrides → request `ProsodyParams` overrides (`neutral`, `expressive`, `cheerful_high`, `cool_low`, `deadpan`, `soft`, `singing`, `robotic`) |
+| `pitch_shift_semitones` | `[-12.0, +12.0]` | `0.0` | Global `F0` transposition (also engages pitch-adaptive register coupling) |
+| `pitch_quantize` | `[0.0, 1.0]` | model default (`<= 0.15` for charismatic speech) | Blends smooth expressive `F0` curves (`0.0`) with 12-TET semitone steps (`1.0`); reserved primarily for `robotic`/`singing` modes |
+| `expressiveness` | `[0.0, 2.0]` | model default (`1.0`) | Scales pitch contour excursion, onset scoops, phrase-final melodies, and syllable loudness dynamics (`0.0` = deadpan/flat, `1.0` = charismatic default, `1.5+` = lively anime/theatrical) |
 | `speed` | `[0.5, 2.0]` | `1.0` | Scales phoneme durations (`1 / speed`, vowels stretched more than plosives) |
 | `volume` | `[0.0, 1.5]` | `1.0` | Post-filter master gain before soft limiter |
-| `vibrato_depth` | `[0.0, 1.0]` | `0.0` | Up to `±1.0` semitone sinusoidal `F0` LFO |
+| `vibrato_depth` | `[0.0, 1.0]` | `0.0` | Up to `±1.0` semitone sinusoidal `F0` LFO (delayed gently on sustained vowels for natural/musical onset) |
 | `vibrato_rate_hz` | `[3.0, 8.0]` | `5.5` | Vibrato LFO frequency |
 | `jitter` / `shimmer` | `[0.0, 1.0]` | model default | Deterministic PRNG cycle pitch (`<= 1.5%`) / amplitude (`<= 6%`) micro-variation |
 | `breathiness` | `[0.0, 1.0]` | model default | Raises high-band aperiodicity (airiness) & softens voiced pulse edge |
-| `tract_warp` | `[-0.35, +0.35]` | `0.0` | Runtime all-pass LSP frequency warp (larger ↔ smaller vocal tract) |
+| `tract_warp` | `[-0.35, +0.35]` | `0.0` | Runtime all-pass LSP frequency warp (larger ↔ smaller vocal tract; adds atop pitch-adaptive register warp) |
 | `clarity` | `[0.0, 1.0]` | model default | Controls adaptive CELP-style spectral postfilter strength |
-| `metallic_resonance` | `[0.0, 1.0]` | model default | Scales PolyBLEP saw mix, keytracked comb feedback, and chassis shimmer |
+| `metallic_resonance` | `[0.0, 1.0]` | model default (`0.15–0.30` clean synthetic) | Scales optional keytracked comb sheen and chassis resonators without destroying vowel clarity |
+
+### 3.1 Charismatic Prosody & Dynamic Contours (`REQ-01`, `REQ-03`)
+- **Boundary-aware intonation:** Distinguishes `Boundary::None`, `Word`, `Clause` (`, ; :` slight continuation lift), `Statement` (`.` confident fall), `Question` (`?` crisp rising inflection), and `Exclamation` (`!` high energetic lift + accented peak + punchier gain).
+- **Intra-phone `F0` trajectory (`PhoneEvent`):** Rather than jumping between flat scalar `f0_hz` stairs, each `PhoneEvent` carries `(f0_start_hz, f0_mid_hz, f0_end_hz)` (or smooth 3-point quadratic/cubic Bezier interpolation across phone progress) so stressed vowels scoop up cleanly, sustained nuclei arch naturally, and phrase endings glide expressively.
+- **Dynamic loudness & cadence arcs:** Each `PhoneEvent` carries envelope shaping (`gain_start`, `gain_peak`, `gain_end`) so syllables breathe with a crisp onset, warm peak, and gentle taper instead of flat rectangular amplitude blocks, with phrase-level prominence on content words and graceful phrase-final decay.
+- **Pitch-adaptive register coupling (`register_adapt`):** As instantaneous `F0` shifts away from `speaker.f0_mean_hz` (measured in semitones `Δst = 12 * log2(f0 / f0_ref)`):
+  - **High register (`Δst > 0`, e.g. `+3..+12 st`, `340–600 Hz`):** Applies gentle core stabilization (small negative formant/core offset analogous to UTAU `g+` so highs stay full and ringing rather than thin/pinched) and smooths extreme upper-band harshness (`> 5.5 kHz`) while preserving Adachi Rei's crystalline `3–4.5 kHz` sparkle.
+  - **Low register (`Δst < 0`, e.g. `-3..-9 st`, `170–240 Hz`):** Applies subtle downward vocal-tract warmth and firmer harmonic body so low notes sound cool, deadpan, and present rather than hollow or muddy.
+  - Controlled by speaker parameters (`high_register_warp`, `low_register_warp`, `high_register_tilt`, `low_register_tilt`) and guaranteed strictly bounded inside `warp ∈ [-0.35, +0.35]` (`NFR-05`).
 
 **Pitch-quantization law (`REQ-03`):**
 Computed in **log-frequency (semitones)** with a small `~10 ms` hysteresis/slew limiter to prevent pitch chatter near half-semitone boundaries:
@@ -69,8 +83,8 @@ Computed in **log-frequency (semitones)** with a small `~10 ms` hysteresis/slew 
 - **Phase-aligned crossover:** Uses **4th-order Linkwitz-Riley (LR4)** crossover pairs with **matched all-pass phase alignment** along lower branches so re-summing with `a_b = 0` across all 5 bands is flat with zero crossover notches.
 - Each band `b` mixes periodic voiced signal `p_b[n]` and noise `w_b[n]` using interpolated aperiodicity `a_b ∈ [0.0, 1.0]`:
   `e_b[n] = sqrt(1 - a_b) * p_b[n] + sqrt(a_b) * w_b[n]`
-- **Pre-emphasis / excitation tilt alignment:** Because analysis applies pre-emphasis `1 - deemph_coeff * z^-1` (removing the natural `-6 dB/oct` glottal + lip-radiation slope) and synthesis applies matching de-emphasis `1 / (1 - deemph_coeff * z^-1)`, the periodic excitation is generated **spectrally flat / differentiated** by blending an anti-aliased **PolyBLEP sawtooth impulse train** with a bandlimited **bipolar duty-cycle pulse** (`diff(saw(t) - saw(t - OQ))`, giving `|H_k| = 2|sin(π·k·OQ)|` — odd-harmonic hollowness at `OQ = 0.50` and bright pressed bite at low `OQ`), weighted by `glottal_open_quotient`, `odd_even_balance`, and `harmonic_tilt`, then passed through a 3-stage unity-gain all-pass phase disperser.
-- **Speaker Prosody & Attack Bite:** `ProsodyStyle` scales phrase declination, stress boost, question rise, smoothing passes (`1` for snappy synthetic/anime cadence, `2` default), optional vowel-onset pitch scoop (`onset_scoop_st`), and transient vowel-onset amplitude punch (`attack_bite`).
+- **Pre-emphasis / excitation tilt alignment:** Because analysis applies pre-emphasis `1 - deemph_coeff * z^-1` (removing the natural `-6 dB/oct` glottal + lip-radiation slope) and synthesis applies matching de-emphasis `1 / (1 - deemph_coeff * z^-1)`, the periodic excitation is generated **spectrally flat / differentiated** by blending an anti-aliased **PolyBLEP sawtooth impulse train** with a bandlimited **bipolar duty-cycle pulse** (`diff(saw(t) - saw(t - OQ))`), weighted by `glottal_open_quotient`, `odd_even_balance`, `harmonic_tilt`, and **pure-sine upper smoothing** (`harmonic_rolloff_hz`, gently attenuating harsh non-vocal `> 5.5–7.5 kHz` sawtooth fizz on voiced phones so pure synthetic voices keep Adachi Rei's smooth, low-crest sine clarity), then passed through a 3-stage unity-gain all-pass phase disperser.
+- **Speaker Prosody & Attack Bite:** `ProsodyStyle` scales phrase declination, stress boost, exclamation lift, question rise, intra-syllable contour depth, dynamic loudness contrast, smoothing passes, onset pitch scoop (`onset_scoop_st`), and transient vowel-onset amplitude punch (`attack_bite`).
 - **Noise source:** Per-stream deterministic `xorshift32` PRNG (no syscalls), giving identical deterministic renders for identical inputs.
 
 ### 4.2 LSP Interpolation, All-Pole Filter & Free Gain Normalization

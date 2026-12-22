@@ -38,13 +38,14 @@
   }
 
   const SLIDERS: SliderSpec[] = [
-    { key: 'volume', label: 'Volume', min: 0.0, max: 2.0, step: 0.05, unit: '×', hint: 'Live gain + next turn' },
+    { key: 'volume', label: 'Volume', min: 0.0, max: 1.5, step: 0.05, unit: '×', hint: 'Live gain + next turn' },
+    { key: 'expressiveness', label: 'Expressiveness', min: 0.0, max: 2.0, step: 0.05, hint: 'Pitch & dynamic life' },
+    { key: 'pitch_shift_semitones', label: 'Pitch Shift', min: -12.0, max: 12.0, step: 0.5, unit: ' st', hint: 'Auto high/low register' },
     { key: 'speed', label: 'Speed', min: 0.5, max: 2.0, step: 0.05, unit: '×' },
-    { key: 'pitch_shift_semitones', label: 'Pitch Shift', min: -12.0, max: 12.0, step: 0.5, unit: ' st' },
     { key: 'pitch_quantize', label: 'Pitch Quantize', min: 0.0, max: 1.0, step: 0.05 },
     { key: 'tract_warp', label: 'Tract Warp', min: -0.35, max: 0.35, step: 0.01 },
     { key: 'clarity', label: 'Clarity', min: 0.0, max: 1.0, step: 0.05 },
-    { key: 'metallic_resonance', label: 'Metallic Resonance', min: 0.0, max: 1.0, step: 0.05 },
+    { key: 'metallic_resonance', label: 'Metallic Sheen', min: 0.0, max: 1.0, step: 0.05 },
     { key: 'vibrato_depth', label: 'Vibrato Depth', min: 0.0, max: 1.0, step: 0.05 },
     { key: 'breathiness', label: 'Breathiness', min: 0.0, max: 1.0, step: 0.02 },
   ];
@@ -56,7 +57,11 @@
   ];
 
   function selectPreset(preset: string) {
-    onUpdateParams(defaultsForPreset(preset));
+    onUpdateParams(defaultsForPreset(preset, activeVoice));
+  }
+
+  function formatPresetLabel(preset: string): string {
+    return preset.replace(/_/g, ' ');
   }
 
   function updateNumber(key: Exclude<keyof ControlParams, 'emotion_preset'>, value: number) {
@@ -113,7 +118,7 @@
   </div>
 
   <div class="field">
-    <span class="field-label">Emotion Preset</span>
+    <span class="field-label">Personality / Register Mode</span>
     <div class="pill-row">
       {#each presets as preset (preset)}
         <button
@@ -121,7 +126,7 @@
           class={['pill', params.emotion_preset === preset && 'active']}
           onclick={() => selectPreset(preset)}
         >
-          {preset}
+          {formatPresetLabel(preset)}
         </button>
       {/each}
     </div>

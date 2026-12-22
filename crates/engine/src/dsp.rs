@@ -5,7 +5,7 @@
 
 use std::f32::consts::{PI, SQRT_2};
 
-use crate::model::{APERIODICITY_BANDS, MAX_LSP_ORDER};
+use crate::model::{RegisterParams, APERIODICITY_BANDS, MAX_LSP_ORDER};
 
 /// Minimum allowed separation between adjacent LSP angles (radians) for pole stability.
 pub const MIN_LSP_GAP_RAD: f32 = 0.004;
@@ -530,6 +530,65 @@ impl Xorshift32 {
     }
 }
 
+/// Pitch-adaptive high/low register tuning (`REQ-02`, `REQ-03`).
+///
+/// Computes bounded `(tract_warp_delta, harmonic_tilt_delta)` from instantaneous `f0_hz`
+/// relative to `reg.ref_f0_hz` (falling back to `fallback_ref_f0_hz`). Analogous to UTAU
+/// `g`-flag tuning: stabilizes high registers against shrillness and deepens/firms low
+/// registers against muddiness.
+pub fn register_adaptation(
+    f0_hz: f32,
+    reg: &RegisterParams,
+    fallback_ref_f0_hz: f32,
+) -> (f32, f32) {
+    let ref_raw = if reg.ref_f0_hz.is_finite() && reg.ref_f0_hz > 40.0 {
+        reg.ref_f0_hz
+    } else if fallback_ref_f0_hz.is_finite() && fallback_ref_f0_hz > 40.0 {
+        fallback_ref_f0_hz
+    } else {
+        260.0
+    };
+    let ref_f0 = ref_raw.clamp(70.0, 600.0);
+    let f0 = if f0_hz.is_finite() {
+        f0_hz.clamp(50.0, 1_200.0)
+    } else {
+        ref_f0
+    };
+
+    let delta_st = 12.0 * (f0 / ref_f0).log2();
+    // Gentle +/- 1.5 st neutral deadband keeps anchor-register vowels untouched and engages
+    // register compensation smoothly as pitch enters true high (> +1.5 st) or low (< -1.5 st) range.
+    if delta_st > 1.5 {
+        let t = ((delta_st - 1.5) / 6.5).clamp(0.0, 1.0);
+        let warp = if reg.high_tract_warp.is_finite() {
+            reg.high_tract_warp.clamp(-0.25, 0.25) * t
+        } else {
+            0.0
+        };
+        let tilt = if reg.high_tilt.is_finite() {
+            reg.high_tilt.clamp(-0.60, 0.60) * t
+        } else {
+            0.0
+        };
+        (warp, tilt)
+    } else if delta_st < -1.5 {
+        let t = (((-delta_st) - 1.5) / 4.5).clamp(0.0, 1.0);
+        let warp = if reg.low_tract_warp.is_finite() {
+            reg.low_tract_warp.clamp(-0.25, 0.25) * t
+        } else {
+            0.0
+        };
+        let tilt = if reg.low_tilt.is_finite() {
+            reg.low_tilt.clamp(-0.60, 0.60) * t
+        } else {
+            0.0
+        };
+        (warp, tilt)
+    } else {
+        (0.0, 0.0)
+    }
+}
+
 /// Per-speaker voiced excitation shaping parameters passed to [`VoicedSource`].
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct SourceParams {
@@ -539,6 +598,9 @@ pub struct SourceParams {
     pub harmonic_tilt: f32,
     /// Blend between saw impulse train (`0.0`) and bipolar duty-cycle pulse (`1.0`).
     pub odd_even_balance: f32,
+    /// Optional 2nd-order Butterworth LP corner in Hz (`0.0` = disabled; `2500..=11000 Hz`
+    /// removes harsh non-vocal upper sawtooth fizz for sine-pure vowel clarity).
+    pub harmonic_rolloff_hz: f32,
 }
 
 impl Default for SourceParams {
@@ -547,6 +609,7 @@ impl Default for SourceParams {
             open_quotient: 0.55,
             harmonic_tilt: 0.0,
             odd_even_balance: 0.0,
+            harmonic_rolloff_hz: 0.0,
         }
     }
 }
@@ -555,7 +618,8 @@ impl Default for SourceParams {
 ///
 /// Blends a differentiated PolyBLEP sawtooth impulse train with a bandlimited bipolar
 /// duty-cycle pulse (controlled by `glottal_open_quotient` and `odd_even_balance`),
-/// plus speaker `harmonic_tilt` and a 3-stage unity-gain all-pass phase disperser.
+/// plus speaker `harmonic_tilt`, optional sine-pure upper harmonic smoothing, and a
+/// 3-stage unity-gain all-pass phase disperser.
 #[derive(Debug, Clone)]
 pub struct VoicedSource {
     phase: f32,
@@ -568,6 +632,8 @@ pub struct VoicedSource {
     cycle_pitch_mult: f32,
     cycle_amp_mult: f32,
     disperser: [Biquad; 3],
+    rolloff_lp: Biquad,
+    rolloff_fc_hz: f32,
 }
 
 impl VoicedSource {
@@ -595,6 +661,8 @@ impl VoicedSource {
                 Biquad::allpass_q(1_350.0, 1.7, fs),
                 Biquad::allpass_q(3_100.0, 1.9, fs),
             ],
+            rolloff_lp: Biquad::butterworth_lp(6_500.0, fs),
+            rolloff_fc_hz: 6_500.0,
         }
     }
 
@@ -737,11 +805,13 @@ impl VoicedSource {
         };
 
         // Glottal warmth LP only applies when speaker tilt is negative or metallic_mix is low;
-        // bright/metallic voices stay 100% flat (alpha = 0.0) without double roll-off.
+        // clean/synthetic voices (mix >= 0.88) stay 100% open and articulate without muffling.
         let mix = metallic_mix.clamp(0.0, 1.0);
-        let warm_from_tilt = (-eff_tilt).max(0.0) * 0.58;
-        let warm_from_mix = (0.50 * (1.0 - mix)).clamp(0.0, 0.50);
-        let alpha = warm_from_tilt.max(if eff_tilt > 0.15 { 0.0 } else { warm_from_mix }).clamp(0.0, 0.68);
+        let warm_from_tilt = (-eff_tilt).max(0.0) * 0.52;
+        let warm_from_mix = (0.48 * (0.88 - mix) / 0.88).clamp(0.0, 0.48);
+        let alpha = warm_from_tilt
+            .max(if eff_tilt > 0.12 { 0.0 } else { warm_from_mix })
+            .clamp(0.0, 0.65);
         self.soft_lp = flush_subnormal(alpha * self.soft_lp + (1.0 - alpha) * tilted);
         let lp_norm = self.soft_lp * ((1.0 + 0.30 * alpha) / (1.0 - 0.30 * alpha)).sqrt();
 
@@ -751,7 +821,23 @@ impl VoicedSource {
         let d1 = self.disperser[1].process(d0);
         let dispersed = self.disperser[2].process(d1);
 
-        dispersed * self.cycle_amp_mult
+        // Optional sine-pure upper harmonic smoothing: strips harsh >6 kHz sawtooth fizz
+        // while keeping 0..4.5 kHz vowel formants flat and crystal-clear.
+        let shaped = if sp.harmonic_rolloff_hz.is_finite()
+            && sp.harmonic_rolloff_hz >= 2_500.0
+            && sp.harmonic_rolloff_hz < sample_rate * 0.46
+        {
+            if (sp.harmonic_rolloff_hz - self.rolloff_fc_hz).abs() > 1.0 {
+                self.rolloff_lp
+                    .update_butterworth_lp(sp.harmonic_rolloff_hz, sample_rate);
+                self.rolloff_fc_hz = sp.harmonic_rolloff_hz;
+            }
+            self.rolloff_lp.process(dispersed)
+        } else {
+            dispersed
+        };
+
+        shaped * self.cycle_amp_mult
     }
 }
 
@@ -846,18 +932,28 @@ struct Biquad {
 
 impl Biquad {
     fn butterworth_lp(fc_hz: f32, fs: f32) -> Self {
+        let mut bq = Self {
+            b0: 1.0,
+            b1: 0.0,
+            b2: 0.0,
+            a1: 0.0,
+            a2: 0.0,
+            z1: 0.0,
+            z2: 0.0,
+        };
+        bq.update_butterworth_lp(fc_hz, fs);
+        bq
+    }
+
+    fn update_butterworth_lp(&mut self, fc_hz: f32, fs: f32) {
         let k = (PI * fc_hz.clamp(20.0, fs * 0.45) / fs).tan();
         let k2 = k * k;
         let norm = 1.0 / (1.0 + SQRT_2 * k + k2);
-        Self {
-            b0: k2 * norm,
-            b1: 2.0 * k2 * norm,
-            b2: k2 * norm,
-            a1: 2.0 * (k2 - 1.0) * norm,
-            a2: (1.0 - SQRT_2 * k + k2) * norm,
-            z1: 0.0,
-            z2: 0.0,
-        }
+        self.b0 = k2 * norm;
+        self.b1 = 2.0 * k2 * norm;
+        self.b2 = k2 * norm;
+        self.a1 = 2.0 * (k2 - 1.0) * norm;
+        self.a2 = (1.0 - SQRT_2 * k + k2) * norm;
     }
 
     fn butterworth_hp(fc_hz: f32, fs: f32) -> Self {
@@ -932,6 +1028,45 @@ impl Biquad {
             z1: 0.0,
             z2: 0.0,
         }
+    }
+
+    /// Peaking EQ biquad (`gain_db == 0` -> exact unity bypass) for voiced F2/F3 speech presence.
+    fn peaking_eq(fc_hz: f32, q: f32, gain_db: f32, fs: f32) -> Self {
+        let mut bq = Self {
+            b0: 1.0,
+            b1: 0.0,
+            b2: 0.0,
+            a1: 0.0,
+            a2: 0.0,
+            z1: 0.0,
+            z2: 0.0,
+        };
+        bq.update_peaking_eq(fc_hz, q, gain_db, fs);
+        bq
+    }
+
+    fn update_peaking_eq(&mut self, fc_hz: f32, q: f32, gain_db: f32, fs: f32) {
+        let g = gain_db.clamp(-6.0, 9.0);
+        if g.abs() < 0.02 {
+            self.b0 = 1.0;
+            self.b1 = 0.0;
+            self.b2 = 0.0;
+            self.a1 = 0.0;
+            self.a2 = 0.0;
+            return;
+        }
+        let fc = fc_hz.clamp(120.0, fs * 0.44);
+        let q_safe = q.clamp(0.35, 8.0);
+        let a = 10.0_f32.powf(g / 40.0);
+        let w0 = 2.0 * PI * fc / fs;
+        let cos_w0 = w0.cos();
+        let alpha = w0.sin() / (2.0 * q_safe);
+        let a0 = 1.0 + alpha / a;
+        self.b0 = (1.0 + alpha * a) / a0;
+        self.b1 = (-2.0 * cos_w0) / a0;
+        self.b2 = (1.0 - alpha * a) / a0;
+        self.a1 = (-2.0 * cos_w0) / a0;
+        self.a2 = (1.0 - alpha / a) / a0;
     }
 
     #[inline]
@@ -1068,19 +1203,24 @@ pub fn prepare_postfilter(
     let inv_g_den = (1.0 / g_den.max(1e-4)).min(1_000.0);
 
     // In our convention A_1(z) = 1 + k_1 z^-1: low-heavy vowels have k_1 < 0 -> mu > 0
-    // (brightens vowels), while high-heavy fricatives have k_1 > 0 -> mu <= 0 (not shrill).
+    // (restores crisp F2/F3 vocal intelligibility presence), while high-heavy fricatives
+    // have k_1 > 0 -> mu <= 0 (keeps sibilants crisp and never shrill).
     let k1_safe = if k1.is_finite() { k1 } else { 0.0 };
-    let mu = (0.45 * c * (-k1_safe)).clamp(-0.25, 0.50);
+    let mu = (0.68 * c * (-k1_safe)).clamp(-0.22, 0.65);
     (mu, inv_g_den)
 }
 
-/// Adaptive CELP-style spectral postfilter with adaptive tilt and smoothed RMS AGC.
+/// Adaptive CELP-style spectral postfilter with adaptive tilt, voiced `2.6 kHz` F2/F3
+/// speech-intelligibility presence EQ, and smoothed RMS AGC.
 #[derive(Debug, Clone)]
 pub struct PostFilter {
     order: usize,
+    sample_rate: f32,
     fir_state: [f32; MAX_LSP_ORDER],
     pole_lattice: LatticeFilter,
     tilt_prev: f32,
+    presence_eq: Biquad,
+    presence_db: f32,
     p_in: f32,
     p_out: f32,
     agc_gain: f32,
@@ -1088,12 +1228,20 @@ pub struct PostFilter {
 
 impl PostFilter {
     pub fn new(order: usize) -> Self {
+        Self::with_sample_rate(order, 24_000)
+    }
+
+    pub fn with_sample_rate(order: usize, sample_rate: u32) -> Self {
         let ord = order.min(MAX_LSP_ORDER);
+        let fs = (sample_rate.max(8_000)) as f32;
         Self {
             order: ord,
+            sample_rate: fs,
             fir_state: [0.0; MAX_LSP_ORDER],
             pole_lattice: LatticeFilter::new(ord),
             tilt_prev: 0.0,
+            presence_eq: Biquad::peaking_eq(2_600.0, 0.85, 0.0, fs),
+            presence_db: 0.0,
             p_in: 0.0,
             p_out: 0.0,
             agc_gain: 1.0,
@@ -1141,16 +1289,27 @@ impl PostFilter {
         let y_tilt = y_pole - mu * self.tilt_prev;
         self.tilt_prev = flush_subnormal(y_pole);
 
+        // 3b. Voiced speech-intelligibility presence EQ (2.6 kHz, Q=0.85): engages ONLY when
+        //     mu > 0 (low-heavy vowels, k1 < 0) so F2/F3 articulate crisply without boosting
+        //     unvoiced sibilants or >7.5 kHz sawtooth fizz.
+        let target_pres_db = (mu.max(0.0) * 9.5).clamp(0.0, 5.5);
+        if (target_pres_db - self.presence_db).abs() > 0.12 {
+            self.presence_db += 0.25 * (target_pres_db - self.presence_db);
+            self.presence_eq
+                .update_peaking_eq(2_600.0, 0.85, self.presence_db, self.sample_rate);
+        }
+        let y_pres = self.presence_eq.process(y_tilt);
+
         // 4. Smoothed per-sample RMS AGC matching pre-postfilter signal level (slower time
         //    constant preserves consonant-to-vowel punch and vowel onset attack bite).
         self.p_in = flush_subnormal(0.994 * self.p_in + 0.006 * x * x);
-        self.p_out = flush_subnormal(0.994 * self.p_out + 0.006 * y_tilt * y_tilt);
+        self.p_out = flush_subnormal(0.994 * self.p_out + 0.006 * y_pres * y_pres);
         let target_gain = ((self.p_in + 1e-7) / (self.p_out + 1e-7))
             .sqrt()
             .clamp(0.25, 4.0);
         self.agc_gain = 0.988 * self.agc_gain + 0.012 * target_gain;
 
-        y_tilt * self.agc_gain
+        y_pres * self.agc_gain
     }
 }
 

@@ -167,6 +167,37 @@ struct VoicesResponse {
 }
 
 #[derive(Serialize)]
+struct ResolvedVoiceParams {
+    volume: f32,
+    speed: f32,
+    pitch_shift_semitones: f32,
+    pitch_quantize: f32,
+    expressiveness: f32,
+    tract_warp: f32,
+    clarity: f32,
+    metallic_resonance: f32,
+    vibrato_depth: f32,
+    breathiness: f32,
+}
+
+impl From<ProsodyParams> for ResolvedVoiceParams {
+    fn from(p: ProsodyParams) -> Self {
+        Self {
+            volume: p.volume,
+            speed: p.speed,
+            pitch_shift_semitones: p.pitch_shift_semitones,
+            pitch_quantize: p.pitch_quantize,
+            expressiveness: p.expressiveness,
+            tract_warp: p.tract_warp,
+            clarity: p.clarity,
+            metallic_resonance: p.metallic_resonance,
+            vibrato_depth: p.vibrato_depth,
+            breathiness: p.breathiness,
+        }
+    }
+}
+
+#[derive(Serialize)]
 struct VoiceSummary {
     voice_id: String,
     display_name: String,
@@ -175,20 +206,32 @@ struct VoiceSummary {
     ja_kanji_enabled: bool,
     sample_rate: u32,
     emotion_presets: Vec<String>,
+    preset_defaults: BTreeMap<String, ResolvedVoiceParams>,
 }
 
 async fn get_voices(State(state): State<AppState>) -> impl IntoResponse {
     let voices = state
         .voices
         .values()
-        .map(|m| VoiceSummary {
-            voice_id: m.voice_id.clone(),
-            display_name: m.display_name.clone(),
-            base_lang: m.base_lang.as_code(),
-            supported_langs: ["en", "ja", "es"],
-            ja_kanji_enabled: false,
-            sample_rate: m.sample_rate,
-            emotion_presets: m.emotion_presets.keys().cloned().collect(),
+        .map(|m| {
+            let mut preset_defaults = BTreeMap::new();
+            for preset in m.emotion_presets.keys() {
+                if let Ok(resolved) =
+                    ProsodyParams::resolve(m, Some(preset), &ProsodyOverrides::default())
+                {
+                    preset_defaults.insert(preset.clone(), ResolvedVoiceParams::from(resolved));
+                }
+            }
+            VoiceSummary {
+                voice_id: m.voice_id.clone(),
+                display_name: m.display_name.clone(),
+                base_lang: m.base_lang.as_code(),
+                supported_langs: ["en", "ja", "es"],
+                ja_kanji_enabled: false,
+                sample_rate: m.sample_rate,
+                emotion_presets: m.emotion_presets.keys().cloned().collect(),
+                preset_defaults,
+            }
         })
         .collect();
 

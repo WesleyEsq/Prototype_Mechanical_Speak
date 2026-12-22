@@ -43,6 +43,7 @@ Re-running stage `N` invalidates only stages `> N` unless manual user overrides 
 ```
 - Optional segment fields: `steady_start_ms`, `steady_end_ms`, `user_locked` (`bool`).
 - All `phone` labels use the exact 56 ASCII X-SAMPA symbols from `doc/model-format.md`.
+- **Merged multilingual corpora:** A single `corpus.json` may reference clips from multiple compatible voicebank datasets of the same speaker (e.g., Japanese `adachi_rei_3.5.0` + community English `AdachiRei_EN`) so core `en`/`ja`/`es` phonemes are fitted directly as `observed: true`, reducing reliance on cross-lingual prior warping.
 
 ## 2. Fitting Stages (`REQ-04`)
 
@@ -62,13 +63,13 @@ Analyzes Hann-windowed frames (`5 ms` hop; window length `>= 25 ms` or `>= 3` pi
    - *Unvoiced frames (fallback):* direct windowed autocorrelation LPC with bandwidth expansion (`γ = 0.992`).
 3. **Envelope → Autocorrelation → LPC → LSP:** Inverse FFT of the smoothed power envelope yields regularized autocorrelation → Levinson-Durbin solves all-pole LPC (`order = 24` @ `24 kHz`, `28–32` @ `48 kHz`) with gentle bandwidth expansion (`γ = 0.992`) → Chebyshev/bisection root-finding converts `A(z)` to strictly ordered **LSP angles** `ω[0..M]`.
 4. **5-Band Aperiodicity:** Compares harmonic comb energy against residual energy across the perceptual 5-band scale (edges anchored at `[1000, 2500, 4500, 7500] Hz`; Band 4 extends to Nyquist) to produce `aperiodicity[0..5]` per frame. At high `F0` (`400–500 Hz`), Band 0 uses the zero-padded FFT to separate its ~2 harmonics reliably.
-5. **Timbre & Metallic Profile:** Estimates average spectral tilt, voiced pulse openness, and persistent narrowband chassis/comb peaks from voiced residuals to seed `speaker.chassis_freqs_hz` and `speaker.metallic_comb_gain`.
+5. **Timbre & Pure-Synthetic Profile:** Estimates average spectral tilt, voiced pulse openness, upper harmonic rolloff corner (`harmonic_rolloff_hz`), and persistent narrowband chassis/comb peaks from voiced residuals. Pure additive/sine-derived voices (high periodicity, low crest, clean upper rolloff) receive **restrained** default metallic/comb/quantize seeds (`default_pitch_quantize <= 0.15`, `default_metallic_resonance ~ 0.18–0.28`, damped comb, low `chassis_mix`) so their natural harmonic purity and deep vowel canyons stay intact instead of being drowned in comb-filter ringing.
 
 ### Stage 4 — Phone Aggregation, Cross-Lingual Warp & Optional AbS Polish
-1. **Speaker Timbre Fit:** Computes robust medians across voiced segments for `f0_mean_hz`, `spectral_tilt`, metallic seeds, and an optimal global **vocal-tract warp** `tract_warp ∈ [-0.35, +0.35]` minimizing spectral distance between observed vowels and canonical priors.
+1. **Speaker Timbre Fit:** Computes robust medians across voiced segments for `f0_mean_hz`, `spectral_tilt`, `harmonic_rolloff_hz`, restrained metallic seeds, pitch-adaptive `register` defaults (anchored at `f0_mean_hz` with high/low core stabilization), charismatic `prosody` defaults, and an optimal global **vocal-tract warp** `tract_warp ∈ [-0.35, +0.35]` minimizing spectral distance between observed vowels and canonical priors.
 2. **Observed Phones (`observed: true`):** Aggregates steady-region **LSP vectors** (robust component-wise median—guaranteed strictly ordered after sorting/spacing clamp!) and 5-band `aperiodicity` medians; optionally captures `lsp_glide` for diphthongs and performs a lightweight bounded refinement pass through `ms_engine` to minimize log-spectral distortion (LSD) between synthesized and reference audio.
-3. **Unobserved / Cross-Lingual Phones (`observed: false`, `REQ-05`):** Projects canonical prior LSP vectors through the fitted bilinear `tract_warp` (`doc/synthesis-dsp.md` §4.2), ensuring a single-language corpus (e.g., `ja`) speaks `en`, `ja`, and `es` cleanly.
-4. **Coarticulation:** Measures manner-class transition times (`manner_tau_ms`) and saves up to `4096` sparse diphone midpoint LSPs from frequent CV/VC pairs.
+3. **Unobserved / Cross-Lingual Phones (`observed: false`, `REQ-05`):** Projects canonical prior LSP vectors through the fitted bilinear `tract_warp` (`doc/synthesis-dsp.md` §4.2), ensuring a single-language corpus (or partial multilingual corpus) speaks `en`, `ja`, and `es` cleanly.
+4. **Coarticulation & Personality Presets:** Measures manner-class transition times (`manner_tau_ms`), saves up to `4096` sparse diphone midpoint LSPs from frequent CV/VC pairs, and exports the full charismatic preset bank (`neutral`, `expressive`, `cheerful_high`, `cool_low`, `deadpan`, `soft`, `singing`, `robotic`).
 
 ### Stage 5 — Audit & `.msv.json` Export
 - Synthesizes built-in `en`, `ja`, and `es` audit phrases through `ms_engine`, checking zero `NaN`/clipping and stable energy bounds.

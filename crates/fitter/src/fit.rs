@@ -201,29 +201,32 @@ pub fn run_stage4(
     let med_shimmer_db = median_f32(&mut vowel_shimmers).unwrap_or(0.25);
     let med_breath = median_f32(&mut vowel_breath_aps).unwrap_or(0.10);
 
-    // Pure synthetic voices (high periodicity, near-zero jitter) get razor-clean electronic
-    // defaults with zero artificial breathiness/jitter fog and expressive, snappy prosody.
+    // Pure synthetic voices (high periodicity, near-zero jitter) get crystalline, sine-pure
+    // defaults (low quantization, restrained comb/chassis shimmer, gentle upper fizz rolloff)
+    // paired with expressive prosody and pitch-adaptive high/low register tuning.
     let sc = stage3.source_character;
     let synthetic_factor = ((med_periodicity - 0.90) / 0.09).clamp(0.0, 1.0);
-    let default_jitter = (med_jitter * 10.0).clamp(0.0, 0.16);
-    let default_shimmer = (med_shimmer_db * 0.20).clamp(0.0, 0.16);
+    let default_jitter = (med_jitter * 10.0).clamp(0.0, 0.14);
+    let default_shimmer = (med_shimmer_db * 0.20).clamp(0.0, 0.14);
     let default_breathiness = if synthetic_factor > 0.65 {
-        (med_breath * 0.25).clamp(0.0, 0.06)
+        (med_breath * 0.18).clamp(0.0, 0.03)
     } else {
-        (med_breath * 0.55).clamp(0.0, 0.28)
+        (med_breath * 0.50).clamp(0.0, 0.24)
     };
-    let default_pitch_quantize = (0.30 + 0.35 * synthetic_factor).clamp(0.25, 0.70);
-    let default_metallic_resonance = (0.35 + 0.38 * synthetic_factor).clamp(0.30, 0.78);
-    let bright_factor = ((sc.harmonic_tilt + 0.15) / 0.60).clamp(0.0, 1.0);
+    let default_pitch_quantize = (0.04 + 0.04 * synthetic_factor).clamp(0.0, 0.10);
+    let default_metallic_resonance = (0.16 + 0.08 * synthetic_factor).clamp(0.14, 0.25);
+    let harmonic_rolloff_hz = if synthetic_factor > 0.55 { 7_800.0 } else { 0.0 };
 
     let prosody = ProsodyStyle {
-        pitch_range_scale: (1.0 + 0.28 * synthetic_factor).clamp(1.0, 1.4),
-        declination_st: 2.0,
-        stress_boost_st: (1.5 + 0.5 * synthetic_factor).clamp(1.5, 2.2),
-        question_rise_st: (3.2 + 0.8 * synthetic_factor).clamp(3.2, 4.5),
-        onset_scoop_st: -0.35 * synthetic_factor,
-        attack_bite: (0.10 + 0.32 * synthetic_factor).clamp(0.08, 0.48),
-        smooth_passes: if synthetic_factor > 0.5 { 1 } else { 2 },
+        pitch_range_scale: (1.05 + 0.12 * synthetic_factor).clamp(1.0, 1.22),
+        declination_st: 1.6,
+        stress_boost_st: (1.7 + 0.25 * synthetic_factor).clamp(1.6, 2.0),
+        exclamation_boost_st: 2.4,
+        question_rise_st: (3.6 + 0.45 * synthetic_factor).clamp(3.6, 4.2),
+        onset_scoop_st: (-0.55 - 0.25 * synthetic_factor).clamp(-0.85, -0.45),
+        attack_bite: (0.14 + 0.12 * synthetic_factor).clamp(0.12, 0.28),
+        dynamic_range: 0.42,
+        smooth_passes: if synthetic_factor > 0.45 { 1 } else { 2 },
     };
 
     let speaker = SpeakerParams {
@@ -233,30 +236,28 @@ pub fn run_stage4(
         // Always 0.0 at runtime: observed phones already sit in speaker coordinates and
         // unobserved phones are pre-projected below via `fitted_prior_tract_warp`.
         tract_warp: 0.0,
-        glottal_open_quotient: sc.open_quotient,
+        glottal_open_quotient: sc.open_quotient.clamp(0.32, 0.68),
         spectral_tilt,
-        metallic_source_mix: (0.50 + 0.38 * synthetic_factor).clamp(0.45, 0.92),
-        metallic_comb_gain: (0.48 + 0.24 * synthetic_factor).clamp(0.42, 0.74),
+        metallic_source_mix: (0.65 + 0.29 * synthetic_factor).clamp(0.60, 0.94),
+        metallic_comb_gain: (0.24 + 0.12 * synthetic_factor).clamp(0.22, 0.38),
         metallic_comb_detune: 1.0,
-        metallic_comb_harmonic: if synthetic_factor > 0.70 && bright_factor > 0.25 {
-            1.0
-        } else {
-            2.0
-        },
-        metallic_comb_damp: (0.38 - 0.30 * synthetic_factor - 0.08 * bright_factor)
-            .clamp(0.04, 0.45),
-        harmonic_tilt: sc.harmonic_tilt,
-        odd_even_balance: sc.odd_even_balance,
+        metallic_comb_harmonic: 2.0,
+        metallic_comb_damp: (0.38 - 0.10 * synthetic_factor).clamp(0.24, 0.42),
+        harmonic_tilt: sc.harmonic_tilt.clamp(-0.08, 0.20),
+        odd_even_balance: (sc.odd_even_balance * 0.55).clamp(0.0, 0.45),
         voiced_ap_floor: 0.0,
+        harmonic_rolloff_hz,
         chassis_freqs_hz: stage3.chassis_freqs_hz,
         chassis_bw_hz: sc.chassis_bw_hz,
-        chassis_mix: (0.22 + 0.14 * synthetic_factor).clamp(0.18, 0.38),
+        chassis_mix: (0.08 + 0.04 * synthetic_factor).clamp(0.06, 0.14),
         default_pitch_quantize,
+        default_expressiveness: 1.0,
         default_jitter,
         default_shimmer,
         default_breathiness,
-        default_clarity: (0.58 + 0.16 * synthetic_factor).clamp(0.55, 0.76),
+        default_clarity: (0.68 + 0.08 * synthetic_factor).clamp(0.66, 0.78),
         default_metallic_resonance,
+        register: ms_engine::RegisterParams::charismatic(f0_mean_hz),
         prosody,
     };
 
@@ -298,15 +299,57 @@ pub fn run_stage4(
         };
 
         let mut ap = median_aperiodicity(&acc.steady_frames);
-        // Preserve unvoiced character on voiceless obstruents even if slight bleed occurred.
+        let manner = pid.manner();
         if !canonical.is_voiced {
+            // Preserve unvoiced character on voiceless obstruents even if slight bleed occurred.
             for b in 0..APERIODICITY_BANDS {
-                ap[b] = ap[b].max(0.80);
+                ap[b] = ap[b].max(0.85);
+            }
+        } else if canonical.is_fricative {
+            // Voiced fricatives (z, Z, v, D, dZ, dz) need crisp upper-band frication alongside low voicing.
+            ap[0] = ap[0].clamp(0.02, 0.28);
+            ap[1] = ap[1].clamp(0.10, 0.55);
+            ap[2] = ap[2].max(0.68);
+            ap[3] = ap[3].max(0.82);
+            ap[4] = ap[4].max(0.88);
+        } else if synthetic_factor > 0.55
+            && matches!(
+                manner,
+                PhoneManner::Vowel
+                    | PhoneManner::Diphthong
+                    | PhoneManner::Nasal
+                    | PhoneManner::Liquid
+                    | PhoneManner::Glide
+            )
+        {
+            // Pure-synthetic vowel/sonorant canyon guardrail: prevents deep spectral valleys
+            // (e.g. /i/ -48 dB canyon) from mis-triggering white-noise aperiodicity in bands 2..3.
+            let caps = [0.03_f32, 0.05, 0.12, 0.18, 0.25];
+            for b in 0..APERIODICITY_BANDS {
+                ap[b] = ap[b].min(caps[b]);
             }
         }
 
+        // Perceptual class gain windows keep isolated consonant WAVs crisp and intelligible
+        // relative to vowels while preserving fitted relative dynamics inside each class.
         let true_rms_med = median_f32(&mut acc.true_rms_dbs).unwrap_or(ref_vowel_rms_db);
-        let rel_gain_db = (true_rms_med - ref_vowel_rms_db).clamp(-18.0, 4.0);
+        let raw_gain_db = true_rms_med - ref_vowel_rms_db;
+        let rel_gain_db = match manner {
+            PhoneManner::Vowel | PhoneManner::Diphthong => raw_gain_db.clamp(-3.0, 2.5),
+            PhoneManner::Nasal | PhoneManner::Liquid | PhoneManner::Glide => {
+                raw_gain_db.clamp(-4.5, 1.0)
+            }
+            PhoneManner::Plosive => raw_gain_db.clamp(-4.8, -1.0),
+            PhoneManner::Affricate => raw_gain_db.clamp(-5.5, -1.5),
+            PhoneManner::Fricative => {
+                if matches!(sym.as_str(), "s" | "S" | "z" | "Z") {
+                    raw_gain_db.clamp(-6.5, -3.5)
+                } else {
+                    raw_gain_db.clamp(-8.0, -4.5)
+                }
+            }
+            PhoneManner::Silence => raw_gain_db.clamp(-18.0, 0.0),
+        };
 
         // If segments come from sustained isolated singing/UTAU notes (> 2.2x canonical length),
         // preserve natural speaking cadence directly; otherwise keep conversational ratios.
@@ -315,13 +358,13 @@ pub fn run_stage4(
         let base_duration_ms = if meas_dur > canon_dur * 2.2 {
             canon_dur
         } else {
-            meas_dur.clamp(canon_dur * 0.78, canon_dur * 1.22)
+            meas_dur.clamp(canon_dur * 0.78, canon_dur * 1.18)
         };
 
         let burst_duration_ms = if canonical.is_plosive {
             median_f32(&mut acc.burst_durations_ms)
                 .unwrap_or(canonical.burst_duration_ms.max(12.0))
-                .clamp(8.0, 24.0)
+                .clamp(10.0, 16.0)
         } else {
             0.0
         };
@@ -352,7 +395,49 @@ pub fn run_stage4(
     let (fitted_prior_tract_warp, mean_vowel_lsd_db) =
         fit_global_tract_warp(&baseline_model, &observed_vowels);
 
-    // 5. Project all remaining unobserved phones (`observed: false`) through `fitted_prior_tract_warp`.
+    // 5. Project all remaining unobserved phones (`observed: false`).
+    // First, synthesize any missing English diphthongs directly from observed endpoint vowels
+    // so glides (e.g. "Rei", "hello", "online") stay 100% inside the fitted speaker's timbre.
+    let diphthong_endpoints: [(&str, &[&str], &[&str]); 5] = [
+        ("eI", &["e", "E"], &["i", "I"]),
+        ("aI", &["a", "A"], &["i", "I"]),
+        ("OI", &["O", "o"], &["i", "I"]),
+        ("aU", &["a", "A"], &["u", "M", "U"]),
+        ("oU", &["o", "O"], &["u", "M", "U"]),
+    ];
+    for (diph, start_cands, end_cands) in diphthong_endpoints {
+        if phones.contains_key(diph) {
+            continue;
+        }
+        let start_p = start_cands
+            .iter()
+            .find_map(|&s| phones.get(s).filter(|p| p.observed).cloned());
+        let end_p = end_cands
+            .iter()
+            .find_map(|&s| phones.get(s).filter(|p| p.observed).cloned());
+        if let (Some(sp), Some(ep)) = (start_p, end_p) {
+            let pid = PhoneId::from_symbol(diph).expect("diphthong symbol");
+            let canonical = baseline_model.resolve_phone(pid);
+            let mut ap = [0.0_f32; APERIODICITY_BANDS];
+            for b in 0..APERIODICITY_BANDS {
+                ap[b] = 0.5 * (sp.aperiodicity[b] + ep.aperiodicity[b]);
+            }
+            phones.insert(
+                diph.to_owned(),
+                PhoneData {
+                    observed: false,
+                    lsp_steady: sp.lsp_steady,
+                    lsp_glide: Some(ep.lsp_steady),
+                    aperiodicity: ap,
+                    gain_db: 0.5 * (sp.gain_db + ep.gain_db),
+                    base_duration_ms: canonical.base_duration_ms,
+                    burst_duration_ms: 0.0,
+                    flags: flags_for_canonical(&canonical),
+                },
+            );
+        }
+    }
+
     for &sym in &PHONE_SYMBOLS {
         if phones.contains_key(sym) {
             continue;
@@ -404,13 +489,92 @@ pub fn run_stage4(
     }
     let diphone_count = diphones.len();
 
-    // 7. Author clean `neutral`, `robotic`, and `soft` emotion presets.
+    // 7. Author full 8-mode charismatic personality & register preset bank (`REQ-03`).
     let mut emotion_presets = BTreeMap::new();
     emotion_presets.insert(
         "neutral".to_owned(),
         ProsodyOverrides {
             speed: Some(1.0),
+            vibrato_depth: Some(0.08),
+            ..ProsodyOverrides::default()
+        },
+    );
+    emotion_presets.insert(
+        "expressive".to_owned(),
+        ProsodyOverrides {
+            pitch_shift_semitones: Some(1.5),
+            pitch_quantize: Some(0.0),
+            expressiveness: Some(1.30),
+            speed: Some(1.0),
+            clarity: Some(0.78),
             vibrato_depth: Some(0.10),
+            ..ProsodyOverrides::default()
+        },
+    );
+    emotion_presets.insert(
+        "cheerful_high".to_owned(),
+        ProsodyOverrides {
+            pitch_shift_semitones: Some(5.0),
+            pitch_quantize: Some(0.0),
+            expressiveness: Some(1.35),
+            speed: Some(1.03),
+            vibrato_depth: Some(0.12),
+            clarity: Some(0.80),
+            metallic_resonance: Some(0.22),
+            ..ProsodyOverrides::default()
+        },
+    );
+    emotion_presets.insert(
+        "cool_low".to_owned(),
+        ProsodyOverrides {
+            pitch_shift_semitones: Some(-4.0),
+            pitch_quantize: Some(0.04),
+            expressiveness: Some(0.85),
+            speed: Some(0.95),
+            vibrato_depth: Some(0.05),
+            clarity: Some(0.78),
+            metallic_resonance: Some(0.24),
+            ..ProsodyOverrides::default()
+        },
+    );
+    emotion_presets.insert(
+        "deadpan".to_owned(),
+        ProsodyOverrides {
+            pitch_shift_semitones: Some(-2.0),
+            pitch_quantize: Some(0.25),
+            expressiveness: Some(0.30),
+            speed: Some(0.98),
+            vibrato_depth: Some(0.0),
+            metallic_resonance: Some(0.28),
+            ..ProsodyOverrides::default()
+        },
+    );
+    emotion_presets.insert(
+        "soft".to_owned(),
+        ProsodyOverrides {
+            pitch_quantize: Some(0.0),
+            expressiveness: Some(0.85),
+            speed: Some(0.94),
+            breathiness: Some(0.22),
+            jitter: Some(0.08),
+            shimmer: Some(0.08),
+            clarity: Some(0.48),
+            metallic_resonance: Some(0.10),
+            vibrato_depth: Some(0.18),
+            ..ProsodyOverrides::default()
+        },
+    );
+    emotion_presets.insert(
+        "singing".to_owned(),
+        ProsodyOverrides {
+            pitch_shift_semitones: Some(4.0),
+            pitch_quantize: Some(0.80),
+            expressiveness: Some(1.25),
+            speed: Some(0.92),
+            vibrato_depth: Some(0.35),
+            vibrato_rate_hz: Some(5.8),
+            clarity: Some(0.74),
+            metallic_resonance: Some(0.24),
             ..ProsodyOverrides::default()
         },
     );
@@ -418,26 +582,13 @@ pub fn run_stage4(
         "robotic".to_owned(),
         ProsodyOverrides {
             pitch_quantize: Some(0.95),
-            metallic_resonance: Some(0.85),
-            clarity: Some(0.80),
+            expressiveness: Some(0.35),
+            metallic_resonance: Some(0.82),
+            clarity: Some(0.78),
             breathiness: Some(0.0),
             jitter: Some(0.0),
             shimmer: Some(0.0),
             vibrato_depth: Some(0.0),
-            ..ProsodyOverrides::default()
-        },
-    );
-    emotion_presets.insert(
-        "soft".to_owned(),
-        ProsodyOverrides {
-            speed: Some(0.95),
-            pitch_quantize: Some(0.25),
-            metallic_resonance: Some(0.18),
-            clarity: Some(0.45),
-            breathiness: Some(0.24),
-            jitter: Some(0.10),
-            shimmer: Some(0.10),
-            vibrato_depth: Some(0.20),
             ..ProsodyOverrides::default()
         },
     );

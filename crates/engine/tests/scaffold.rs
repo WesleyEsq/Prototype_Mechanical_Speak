@@ -91,14 +91,12 @@ fn enforce_lsp_stability_handles_nan_and_collisions() {
 fn utterance_stream_respects_frame_size_and_total_samples() {
     let model = Arc::new(VoiceModel::from_json_str(STARTER_MODEL_JSON).expect("starter preset"));
     let params = ProsodyParams::from_speaker(&model.speaker);
-    let events = vec![
-        PhoneEvent {
-            phone: PhoneId::from_symbol("a").expect("phone 'a'"),
-            duration_ms: 100.0,
-            f0_hz: 245.0,
-            gain_scale: 1.0,
-        },
-    ];
+    let events = vec![PhoneEvent::steady(
+        PhoneId::from_symbol("a").expect("phone 'a'"),
+        100.0,
+        245.0,
+        1.0,
+    )];
 
     let mut stream = UtteranceStream::new(model, events, params).expect("stream init");
     assert_eq!(stream.frame_samples(), 480);
@@ -113,4 +111,62 @@ fn utterance_stream_respects_frame_size_and_total_samples() {
     }
     assert_eq!(total, 2_400); // 100 ms @ 24 kHz
     assert_eq!(stream.render_frame(&mut buf), 0);
+}
+
+#[test]
+fn register_params_and_expressiveness_round_trip_and_resolve_precedence() {
+    use ms_engine::{ProsodyOverrides, RegisterParams};
+
+    let mut model = VoiceModel::from_json_str(STARTER_MODEL_JSON).expect("starter preset");
+    model.speaker.harmonic_rolloff_hz = 6200.0;
+    model.speaker.default_expressiveness = 1.15;
+    model.speaker.register = RegisterParams {
+        ref_f0_hz: 278.0,
+        high_tract_warp: -0.04,
+        low_tract_warp: -0.05,
+        high_tilt: -0.18,
+        low_tilt: 0.12,
+    };
+    model.speaker.prosody.exclamation_boost_st = 3.1;
+    model.speaker.prosody.dynamic_range = 0.45;
+    model.emotion_presets.insert(
+        "cheerful_high".to_owned(),
+        ProsodyOverrides {
+            pitch_shift_semitones: Some(5.0),
+            expressiveness: Some(1.55),
+            ..ProsodyOverrides::default()
+        },
+    );
+
+    let json = model.to_json_pretty().expect("serialize");
+    let decoded = VoiceModel::from_json_str(&json).expect("round-trip");
+    assert_eq!(model, decoded);
+
+    // 1. Speaker default
+    let from_spk = ProsodyParams::from_speaker(&decoded.speaker);
+    assert!((from_spk.expressiveness - 1.15).abs() < 1e-6);
+
+    // 2. Preset overrides speaker
+    let from_preset =
+        ProsodyParams::resolve(&decoded, Some("cheerful_high"), &ProsodyOverrides::default())
+            .expect("preset resolve");
+    assert!((from_preset.expressiveness - 1.55).abs() < 1e-6);
+    assert!((from_preset.pitch_shift_semitones - 5.0).abs() < 1e-6);
+
+    // 3. Request overrides preset & clamps to [0.0, 2.0]
+    let from_req = ProsodyParams::resolve(
+        &decoded,
+        Some("cheerful_high"),
+        &ProsodyOverrides {
+            expressiveness: Some(9.0),
+            ..ProsodyOverrides::default()
+        },
+    )
+    .expect("req resolve");
+    assert!((from_req.expressiveness - 2.0).abs() < 1e-6);
+
+    // 4. Non-finite register field rejected cleanly by validation
+    let mut bad = decoded.clone();
+    bad.speaker.register.high_tract_warp = f32::NAN;
+    assert!(matches!(bad.validate(), Err(EngineError::InvalidModel(_))));
 }

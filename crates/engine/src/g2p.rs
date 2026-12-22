@@ -21,6 +21,7 @@ pub enum Boundary {
     Word,
     Clause,
     Statement,
+    Exclamation,
     Question,
 }
 
@@ -89,7 +90,8 @@ const fn boundary_rank(b: Boundary) -> u8 {
         Boundary::Word => 1,
         Boundary::Clause => 2,
         Boundary::Statement => 3,
-        Boundary::Question => 4,
+        Boundary::Exclamation => 4,
+        Boundary::Question => 5,
     }
 }
 
@@ -321,7 +323,8 @@ fn g2p_spanish(text: &str) -> Vec<G2pToken> {
             }
             match ch {
                 ',' | ';' | ':' => set_boundary(&mut out, Boundary::Clause),
-                '.' | '!' => set_boundary(&mut out, Boundary::Statement),
+                '.' => set_boundary(&mut out, Boundary::Statement),
+                '!' => set_boundary(&mut out, Boundary::Exclamation),
                 '?' => set_boundary(&mut out, Boundary::Question),
                 _ => {}
             }
@@ -566,7 +569,8 @@ fn g2p_japanese(text: &str) -> Vec<G2pToken> {
             }
             match ch {
                 ',' | ';' | ':' => set_boundary(&mut out, Boundary::Clause),
-                '.' | '!' => set_boundary(&mut out, Boundary::Statement),
+                '.' => set_boundary(&mut out, Boundary::Statement),
+                '!' => set_boundary(&mut out, Boundary::Exclamation),
                 '?' => set_boundary(&mut out, Boundary::Question),
                 _ => {}
             }
@@ -941,7 +945,8 @@ fn g2p_english(text: &str) -> Vec<G2pToken> {
             }
             match ch {
                 ',' | ';' | ':' => set_boundary(&mut out, Boundary::Clause),
-                '.' | '!' => set_boundary(&mut out, Boundary::Statement),
+                '.' => set_boundary(&mut out, Boundary::Statement),
+                '!' => set_boundary(&mut out, Boundary::Exclamation),
                 '?' => set_boundary(&mut out, Boundary::Question),
                 _ => {}
             }

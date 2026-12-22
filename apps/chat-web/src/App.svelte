@@ -15,9 +15,9 @@
   } from './lib/api';
 
   const SAMPLES: Record<LanguageCode, string> = {
-    en: 'System online. Mechanical speech streaming is ready.',
-    ja: 'システム きどう かんりょう。おんせい ごうせい の じゅんび が できました。',
-    es: 'Hola mundo, el sistema está listo para hablar.',
+    en: 'Hello! I am Adachi Rei, a real robot! How are you doing today?',
+    ja: 'こんにちは、あだちれいです！からあげがたべたいです！げんきですか？',
+    es: '¡Hola mundo! Soy un robot con mucha personalidad. ¿Cómo estás hoy?',
   };
 
   let voices = $state<VoiceSummary[]>([]);
@@ -66,11 +66,15 @@
       const [health, loadedVoices] = await Promise.all([fetchHealth(), fetchVoices()]);
       voices = loadedVoices;
       if (loadedVoices.length > 0) {
-        voiceId = loadedVoices[0].voice_id;
-        const defaultPreset = loadedVoices[0].emotion_presets.includes('neutral')
-          ? 'neutral'
-          : (loadedVoices[0].emotion_presets[0] ?? 'neutral');
-        params = defaultsForPreset(defaultPreset);
+        const initial =
+          loadedVoices.find((v) => v.voice_id === 'adachi_rei_v1') ?? loadedVoices[0];
+        voiceId = initial.voice_id;
+        const defaultPreset = initial.emotion_presets.includes('expressive')
+          ? 'expressive'
+          : initial.emotion_presets.includes('neutral')
+            ? 'neutral'
+            : (initial.emotion_presets[0] ?? 'neutral');
+        params = defaultsForPreset(defaultPreset, initial);
       }
       serverStatus = health.status === 'ok' ? 'online' : 'offline';
     } catch (err) {
@@ -135,6 +139,19 @@
       if (canSubmit) {
         void speakText(inputText);
       }
+    }
+  }
+
+  function handleSelectVoice(id: string) {
+    voiceId = id;
+    const nextVoice = voices.find((v) => v.voice_id === id);
+    if (nextVoice) {
+      const nextPreset = nextVoice.emotion_presets.includes(params.emotion_preset)
+        ? params.emotion_preset
+        : nextVoice.emotion_presets.includes('expressive')
+          ? 'expressive'
+          : (nextVoice.emotion_presets[0] ?? 'neutral');
+      params = defaultsForPreset(nextPreset, nextVoice);
     }
   }
 
@@ -218,7 +235,7 @@
         {voiceId}
         {lang}
         {params}
-        onSelectVoice={(id) => (voiceId = id)}
+        onSelectVoice={handleSelectVoice}
         onSelectLang={(next) => (lang = next)}
         onUpdateParams={(next) => (params = next)}
       />

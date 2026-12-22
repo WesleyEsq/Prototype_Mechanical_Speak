@@ -207,12 +207,7 @@ fn sibilant_s_stays_crisp_and_balanced_below_vowel_rms() {
 
     let render_single = |sym: &str| -> f32 {
         let phone = PhoneId::from_symbol(sym).expect("phone");
-        let events = vec![ms_engine::PhoneEvent {
-            phone,
-            duration_ms: 160.0,
-            f0_hz: 245.0,
-            gain_scale: 1.0,
-        }];
+        let events = vec![ms_engine::PhoneEvent::steady(phone, 160.0, 245.0, 1.0)];
         let mut stream =
             ms_engine::UtteranceStream::new(Arc::clone(&model), events, params.clone()).expect("s");
         let mut pcm = Vec::new();
@@ -293,24 +288,9 @@ fn spanish_tap_r_has_audible_articulation_dip() {
     let params = ProsodyParams::resolve(&model, Some("neutral"), &ProsodyOverrides::default())
         .expect("neutral");
     let events = vec![
-        ms_engine::PhoneEvent {
-            phone: PhoneId::from_symbol("a").unwrap(),
-            duration_ms: 110.0,
-            f0_hz: 252.0,
-            gain_scale: 1.0,
-        },
-        ms_engine::PhoneEvent {
-            phone: PhoneId::from_symbol("4").unwrap(),
-            duration_ms: 40.0,
-            f0_hz: 252.0,
-            gain_scale: 1.0,
-        },
-        ms_engine::PhoneEvent {
-            phone: PhoneId::from_symbol("a").unwrap(),
-            duration_ms: 110.0,
-            f0_hz: 252.0,
-            gain_scale: 1.0,
-        },
+        ms_engine::PhoneEvent::steady(PhoneId::from_symbol("a").unwrap(), 110.0, 252.0, 1.0),
+        ms_engine::PhoneEvent::steady(PhoneId::from_symbol("4").unwrap(), 40.0, 252.0, 1.0),
+        ms_engine::PhoneEvent::steady(PhoneId::from_symbol("a").unwrap(), 110.0, 252.0, 1.0),
     ];
     let mut stream = ms_engine::UtteranceStream::new(model, events, params).expect("stream");
     let mut pcm = Vec::new();
@@ -431,5 +411,131 @@ fn speaker_prosody_style_widens_expressive_pitch_range() {
         "expected lively speaker prosody to widen F0 span > 2.5x (live={:.2} st vs flat={:.2} st)",
         span_st(&ev_live),
         span_st(&ev_flat)
+    );
+}
+
+#[test]
+fn exclamation_boundary_is_distinct_and_energizes_pitch_and_gain() {
+    for (lang, text) in [
+        (Language::En, "Hello world!"),
+        (Language::Ja, "こんにちは！"),
+        (Language::Es, "¡Hola mundo!"),
+    ] {
+        let toks = text_to_tokens(text, lang).expect("g2p");
+        assert_eq!(
+            toks.last().expect("non-empty").boundary_after,
+            Boundary::Exclamation,
+            "expected Boundary::Exclamation for {lang:?} '{text}'"
+        );
+    }
+
+    let model = VoiceModel::from_json_str(STARTER_MODEL_JSON).expect("starter");
+    let mut params = ProsodyParams::from_speaker(&model.speaker);
+    params.expressiveness = 1.2;
+
+    let stmt_ev = plan_prosody(&text_to_tokens("System online.", Language::En).unwrap(), &model, &params);
+    let excl_ev = plan_prosody(&text_to_tokens("System online!", Language::En).unwrap(), &model, &params);
+
+    let peak_f0 = |evs: &[ms_engine::PhoneEvent]| -> f32 {
+        evs.iter()
+            .filter(|e| e.phone != PhoneId::SIL)
+            .map(|e| e.f0_hz.max(e.f0_end_hz))
+            .fold(0.0_f32, f32::max)
+    };
+    let last_gain = |evs: &[ms_engine::PhoneEvent]| -> f32 {
+        evs.iter()
+            .rev()
+            .find(|e| e.phone != PhoneId::SIL)
+            .unwrap()
+            .gain_scale
+    };
+
+    assert!(
+        peak_f0(&excl_ev) > peak_f0(&stmt_ev) + 12.0,
+        "expected exclamation peak F0 above statement: excl={:.1}, stmt={:.1}",
+        peak_f0(&excl_ev),
+        peak_f0(&stmt_ev)
+    );
+    assert!(
+        last_gain(&excl_ev) > last_gain(&stmt_ev),
+        "expected exclamation ending energy above statement"
+    );
+}
+
+#[test]
+fn charismatic_prosody_creates_intra_phone_curves_and_scales_with_expressiveness() {
+    let model = VoiceModel::from_json_str(STARTER_MODEL_JSON).expect("starter");
+    let tokens = text_to_tokens("Hello! How are you doing today?", Language::En).expect("g2p");
+
+    let mut p_flat = ProsodyParams::from_speaker(&model.speaker);
+    p_flat.expressiveness = 0.15;
+    let mut p_expr = ProsodyParams::from_speaker(&model.speaker);
+    p_expr.expressiveness = 1.45;
+
+    let ev_flat = plan_prosody(&tokens, &model, &p_flat);
+    let ev_expr = plan_prosody(&tokens, &model, &p_expr);
+
+    // Expressive vowels carry genuine intra-phone pitch curves and dynamic loudness arcs.
+    let has_pitch_curve = ev_expr.iter().any(|e| {
+        e.phone != PhoneId::SIL
+            && ((e.f0_start_hz - e.f0_hz).abs() > 3.0 || (e.f0_end_hz - e.f0_hz).abs() > 3.0)
+    });
+    assert!(has_pitch_curve, "expected intra-phone F0 curvature in expressive prosody");
+
+    let has_loudness_arc = ev_expr.iter().any(|e| {
+        e.phone != PhoneId::SIL
+            && ((e.gain_scale - e.gain_start).abs() > 0.05 || (e.gain_scale - e.gain_end).abs() > 0.05)
+    });
+    assert!(has_loudness_arc, "expected syllable dynamic loudness arcs in expressive prosody");
+
+    // Expressiveness measurably widens pitch span.
+    let span_st = |evs: &[ms_engine::PhoneEvent]| -> f32 {
+        let mut lo = f32::INFINITY;
+        let mut hi = 0.0_f32;
+        for e in evs {
+            if e.phone != PhoneId::SIL {
+                lo = lo.min(e.f0_start_hz.min(e.f0_hz).min(e.f0_end_hz));
+                hi = hi.max(e.f0_start_hz.max(e.f0_hz).max(e.f0_end_hz));
+            }
+        }
+        12.0 * (hi / lo.max(1.0)).log2()
+    };
+    assert!(
+        span_st(&ev_expr) > span_st(&ev_flat) * 1.8,
+        "expected expressiveness=1.45 to widen pitch span > 1.8x (expr={:.2} st vs flat={:.2} st)",
+        span_st(&ev_expr),
+        span_st(&ev_flat)
+    );
+}
+
+#[test]
+fn expressive_prosody_stays_within_intelligible_melodic_bounds() {
+    let mut model = VoiceModel::from_json_str(STARTER_MODEL_JSON).expect("starter");
+    model.speaker.prosody.pitch_range_scale = 1.35;
+    model.speaker.prosody.stress_boost_st = 2.4;
+    model.speaker.prosody.exclamation_boost_st = 3.2;
+
+    let mut params = ProsodyParams::from_speaker(&model.speaker);
+    params.expressiveness = 1.5;
+
+    let tokens = text_to_tokens(
+        "Hello! I am Adachi Rei, a real robot! How are you doing today?",
+        Language::En,
+    )
+    .expect("tokens");
+    let events = plan_prosody(&tokens, &model, &params);
+
+    let mut lo = f32::INFINITY;
+    let mut hi = 0.0_f32;
+    for e in &events {
+        if e.phone != PhoneId::SIL {
+            lo = lo.min(e.f0_start_hz.min(e.f0_hz).min(e.f0_end_hz));
+            hi = hi.max(e.f0_start_hz.max(e.f0_hz).max(e.f0_end_hz));
+        }
+    }
+    let total_span_st = 12.0 * (hi / lo.max(1.0)).log2();
+    assert!(
+        (4.5..=12.0).contains(&total_span_st),
+        "expected expressive yet intelligible pitch span in 4.5..=12.0 st (no wild multi-octave warbles), got {total_span_st:.2} st (lo={lo:.1} Hz, hi={hi:.1} Hz)"
     );
 }

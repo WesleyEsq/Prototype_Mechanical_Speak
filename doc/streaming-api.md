@@ -34,19 +34,20 @@ Returns loaded `.msv.json` models and runtime language capabilities:
     "lang": "en",
     "voice_id": "rei_mech_v1",
     "params": {
-      "emotion_preset": "neutral",
+      "emotion_preset": "expressive",
       "pitch_shift_semitones": 0.0,
-      "pitch_quantize": 0.65,
+      "pitch_quantize": 0.05,
+      "expressiveness": 1.25,
       "speed": 1.0,
       "volume": 1.0,
-      "vibrato_depth": 0.15,
+      "vibrato_depth": 0.12,
       "vibrato_rate_hz": 5.5,
-      "jitter": 0.1,
-      "shimmer": 0.1,
-      "breathiness": 0.1,
+      "jitter": 0.02,
+      "shimmer": 0.02,
+      "breathiness": 0.02,
       "tract_warp": 0.0,
-      "clarity": 0.65,
-      "metallic_resonance": 0.75
+      "clarity": 0.68,
+      "metallic_resonance": 0.22
     }
   }
   ```
@@ -80,7 +81,7 @@ Compliant with RFC 7845 (`libopus` / `audiopus` restricted exclusively to `ms_se
 Built in `apps/chat-web` (Svelte 5 + TypeScript + Vite):
 - **Chat Thread:** Scrollable prompt/reply timeline. Submitting text calls `POST /api/speak/ticket`, appends a reply bubble bound to `<audio src={stream_url} autoplay>`, and visualizes real-time output level via Web Audio `AnalyserNode` (`createMediaElementSource`).
 - **Per-Message Controls:** Play/pause, scrub bar (once stream completes), replay, and download `.opus` (via re-`POST /api/speak` or bounded server LRU cache, since `<audio>` does not expose raw stream bytes to JS).
-- **Synthesis Control Drawer:** Voice selector, language toggle (`en` | `ja` | `es`), emotion preset pills, and real-time sliders for `volume` (applied immediately via Web Audio `GainNode` + sent on next turn), `speed`, `pitch_shift_semitones`, `pitch_quantize`, `tract_warp`, `clarity`, `metallic_resonance`, `vibrato_depth`, and `breathiness`.
+- **Synthesis Control Drawer:** Voice selector, language toggle (`en` | `ja` | `es`), personality/register preset pills (`neutral`, `expressive`, `cheerful_high`, `cool_low`, `deadpan`, `soft`, `singing`, `robotic`), and real-time sliders for `volume` (applied immediately via Web Audio `GainNode` + sent on next turn), `expressiveness`, `speed`, `pitch_shift_semitones`, `pitch_quantize`, `tract_warp`, `clarity`, `metallic_resonance`, `vibrato_depth`, and `breathiness`.
 
 ## 5. Verification Hooks (`NFR-06`)
 - **Progressive arrival test:** Async HTTP test asserts `OpusHead`, `OpusTags`, and the first audio Ogg page arrive on the wire while a slow multi-sentence utterance is still synthesizing.

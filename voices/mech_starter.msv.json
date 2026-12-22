@@ -20,13 +20,33 @@
     "metallic_comb_detune": 1.0,
     "chassis_freqs_hz": [1650.0, 3150.0],
     "chassis_bw_hz": [140.0, 220.0],
-    "chassis_mix": 0.26,
-    "default_pitch_quantize": 0.35,
-    "default_jitter": 0.11,
-    "default_shimmer": 0.11,
-    "default_breathiness": 0.20,
-    "default_clarity": 0.55,
-    "default_metallic_resonance": 0.30
+    "chassis_mix": 0.14,
+    "harmonic_rolloff_hz": 6800.0,
+    "default_pitch_quantize": 0.08,
+    "default_expressiveness": 1.05,
+    "default_jitter": 0.06,
+    "default_shimmer": 0.06,
+    "default_breathiness": 0.06,
+    "default_clarity": 0.62,
+    "default_metallic_resonance": 0.24,
+    "register": {
+      "ref_f0_hz": 252.0,
+      "high_tract_warp": -0.04,
+      "low_tract_warp": -0.05,
+      "high_tilt": -0.18,
+      "low_tilt": 0.12
+    },
+    "prosody": {
+      "pitch_range_scale": 1.25,
+      "declination_st": 1.8,
+      "stress_boost_st": 2.2,
+      "exclamation_boost_st": 3.0,
+      "question_rise_st": 4.6,
+      "onset_scoop_st": -0.95,
+      "attack_bite": 0.22,
+      "dynamic_range": 0.45,
+      "smooth_passes": 1
+    }
   },
   "phones": {
     "SIL": {
@@ -135,12 +155,69 @@
   },
   "emotion_presets": {
     "neutral": {
-      "speed": 0.96,
-      "tract_warp": 0.05,
-      "vibrato_depth": 0.18
+      "speed": 0.98,
+      "tract_warp": 0.02,
+      "vibrato_depth": 0.08
+    },
+    "expressive": {
+      "pitch_shift_semitones": 1.5,
+      "pitch_quantize": 0.0,
+      "expressiveness": 1.45,
+      "speed": 1.02,
+      "vibrato_depth": 0.14
+    },
+    "cheerful_high": {
+      "pitch_shift_semitones": 5.0,
+      "pitch_quantize": 0.0,
+      "expressiveness": 1.50,
+      "speed": 1.05,
+      "clarity": 0.70,
+      "metallic_resonance": 0.22,
+      "vibrato_depth": 0.14
+    },
+    "cool_low": {
+      "pitch_shift_semitones": -4.0,
+      "pitch_quantize": 0.06,
+      "expressiveness": 0.80,
+      "speed": 0.94,
+      "clarity": 0.66,
+      "metallic_resonance": 0.24,
+      "vibrato_depth": 0.06
+    },
+    "deadpan": {
+      "pitch_shift_semitones": -2.0,
+      "pitch_quantize": 0.25,
+      "expressiveness": 0.30,
+      "speed": 0.98,
+      "metallic_resonance": 0.28,
+      "vibrato_depth": 0.0
+    },
+    "soft": {
+      "speed": 0.94,
+      "pitch_shift_semitones": 0.4,
+      "pitch_quantize": 0.0,
+      "expressiveness": 0.85,
+      "tract_warp": 0.04,
+      "clarity": 0.46,
+      "metallic_resonance": 0.12,
+      "vibrato_depth": 0.18,
+      "breathiness": 0.24,
+      "jitter": 0.10,
+      "shimmer": 0.10
+    },
+    "singing": {
+      "pitch_shift_semitones": 4.0,
+      "pitch_quantize": 0.80,
+      "expressiveness": 1.25,
+      "speed": 0.92,
+      "vibrato_depth": 0.35,
+      "vibrato_rate_hz": 5.8,
+      "clarity": 0.72,
+      "metallic_resonance": 0.24
     },
     "robotic": {
       "pitch_quantize": 0.95,
+      "expressiveness": 0.35,
       "metallic_resonance": 0.95,
       "clarity": 0.90,
       "breathiness": 0.0,
@@ -148,18 +225,6 @@
       "shimmer": 0.0,
       "vibrato_depth": 0.0,
       "tract_warp": 0.06
-    },
-    "soft": {
-      "speed": 0.94,
-      "pitch_shift_semitones": 0.4,
-      "pitch_quantize": 0.22,
-      "tract_warp": 0.05,
-      "clarity": 0.42,
-      "metallic_resonance": 0.14,
-      "vibrato_depth": 0.24,
-      "breathiness": 0.32,
-      "jitter": 0.14,
-      "shimmer": 0.14
     }
   }
 }

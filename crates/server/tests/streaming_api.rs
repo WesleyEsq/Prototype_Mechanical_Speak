@@ -72,8 +72,21 @@ async fn health_and_voices_endpoints_return_loaded_voice_metadata() {
         .map(|s| s.as_str().unwrap())
         .collect();
     assert!(presets.contains(&"neutral"));
+    assert!(presets.contains(&"expressive"));
+    assert!(presets.contains(&"cheerful_high"));
+    assert!(presets.contains(&"cool_low"));
     assert!(presets.contains(&"robotic"));
     assert!(presets.contains(&"soft"));
+
+    // Verify per-voice resolved preset defaults are exposed so chat-web never stomps model defaults.
+    let preset_defaults = v["preset_defaults"]
+        .as_object()
+        .expect("preset_defaults map");
+    let ch = &preset_defaults["cheerful_high"];
+    assert_eq!(ch["pitch_shift_semitones"], json!(5.0));
+    assert_eq!(ch["expressiveness"], json!(1.5));
+    let neutral = &preset_defaults["neutral"];
+    assert!(neutral["pitch_quantize"].as_f64().unwrap() <= 0.15);
 }
 
 #[tokio::test]
