@@ -914,52 +914,52 @@ fn g2p_english(text: &str) -> Vec<G2pToken> {
 }
 
 fn english_word(word: &str, out: &mut Vec<G2pToken>) {
-    // 1. Direct lookup in compact CMUdict-derived core lexicon.
-    if let Some(pron) = lookup_en_lexicon(word) {
-        emit_en_pron(pron, out);
+    // 1. Direct lookup in compact embedded CMUdict (`MSCM` v1, 124k+ words, zero allocs).
+    if let Some(packed) = lookup_en_cmudict(word) {
+        emit_packed_phones(packed, out);
         return;
     }
 
     // 2. Simple inflectional suffix stripping against lexicon (-s, -es, -ed, -ing, -ly).
     if let Some(stem) = word.strip_suffix("ing") {
-        if let Some(pron) = lookup_en_lexicon(stem) {
-            emit_en_pron(pron, out);
+        if let Some(packed) = lookup_en_cmudict(stem) {
+            emit_packed_phones(packed, out);
             push_phone(out, "I", Stress::Unstressed);
             push_phone(out, "N", Stress::Unstressed);
             return;
         }
         let stem_e = format!("{stem}e");
-        if let Some(pron) = lookup_en_lexicon(&stem_e) {
-            emit_en_pron(pron, out);
+        if let Some(packed) = lookup_en_cmudict(&stem_e) {
+            emit_packed_phones(packed, out);
             push_phone(out, "I", Stress::Unstressed);
             push_phone(out, "N", Stress::Unstressed);
             return;
         }
     }
     if let Some(stem) = word.strip_suffix("ly") {
-        if let Some(pron) = lookup_en_lexicon(stem) {
-            emit_en_pron(pron, out);
+        if let Some(packed) = lookup_en_cmudict(stem) {
+            emit_packed_phones(packed, out);
             push_phone(out, "l", Stress::Unstressed);
             push_phone(out, "i", Stress::Unstressed);
             return;
         }
     }
     if let Some(stem) = word.strip_suffix("ed") {
-        if let Some(pron) = lookup_en_lexicon(stem) {
-            emit_en_pron(pron, out);
+        if let Some(packed) = lookup_en_cmudict(stem) {
+            emit_packed_phones(packed, out);
             push_phone(out, "d", Stress::Unstressed);
             return;
         }
         let stem_e = format!("{stem}e");
-        if let Some(pron) = lookup_en_lexicon(&stem_e) {
-            emit_en_pron(pron, out);
+        if let Some(packed) = lookup_en_cmudict(&stem_e) {
+            emit_packed_phones(packed, out);
             push_phone(out, "d", Stress::Unstressed);
             return;
         }
     }
     if let Some(stem) = word.strip_suffix('s') {
-        if let Some(pron) = lookup_en_lexicon(stem) {
-            emit_en_pron(pron, out);
+        if let Some(packed) = lookup_en_cmudict(stem) {
+            emit_packed_phones(packed, out);
             let last_sym = out.last().map(|t| t.phone.as_symbol()).unwrap_or("");
             let plural = if matches!(last_sym, "p" | "t" | "k" | "f" | "T") {
                 "s"
@@ -971,20 +971,27 @@ fn english_word(word: &str, out: &mut Vec<G2pToken>) {
         }
     }
 
-    // 3. Deterministic letter-to-sound (LTS) fallback for OOV words.
+    // 3. Deterministic letter-to-sound (LTS) fallback for true OOV words.
     english_lts_fallback(word, out);
 }
 
-fn emit_en_pron(pron: &str, out: &mut Vec<G2pToken>) {
-    for tok in pron.split_whitespace() {
-        let (stress, sym) = if let Some(rest) = tok.strip_prefix('\'') {
-            (Stress::Primary, rest)
-        } else if let Some(rest) = tok.strip_prefix(',') {
-            (Stress::Secondary, rest)
-        } else {
-            (Stress::Unstressed, tok)
+fn emit_packed_phones(packed: &[u8], out: &mut Vec<G2pToken>) {
+    for &b in packed {
+        let pid = b & 0x3F;
+        let stress = match b >> 6 {
+            1 => Stress::Primary,
+            2 => Stress::Secondary,
+            _ => Stress::Unstressed,
         };
-        push_phone(out, sym, stress);
+        if let Some(phone) = PhoneId::from_raw(pid) {
+            out.push(G2pToken {
+                phone,
+                stress,
+                pitch_high: None,
+                dur_scale_x100: 100,
+                boundary_after: Boundary::None,
+            });
+        }
     }
 }
 
@@ -1187,355 +1194,112 @@ fn english_lts_fallback(word: &str, out: &mut Vec<G2pToken>) {
     }
 }
 
-/// Compact embedded CMUdict-derived core English lexicon (sorted for binary search,
-/// zero heap allocation, easily expandable via offline packing).
-fn lookup_en_lexicon(word: &str) -> Option<&'static str> {
-    EN_LEXICON
-        .binary_search_by_key(&word, |&(w, _)| w)
-        .ok()
-        .map(|idx| EN_LEXICON[idx].1)
+/// Compact front-coded BSD-2-Clause CMUdict binary lexicon (`MSCM` v1, 124k+ English words).
+/// Generated offline via `tools/pack-cmudict/pack_cmudict.py`; zero startup allocations.
+const EN_CMUDICT_BIN: &[u8] = include_bytes!("../data/en_cmudict.bin");
+
+#[inline]
+fn read_u32_le(data: &[u8], offset: usize) -> Option<u32> {
+    let bytes: [u8; 4] = data.get(offset..offset + 4)?.try_into().ok()?;
+    Some(u32::from_le_bytes(bytes))
 }
 
-const EN_LEXICON: &[(&str, &str)] = &[
-    ("a", "@"),
-    ("about", "@ b 'aU t"),
-    ("above", "@ b 'V v"),
-    ("active", "'{ k t I v"),
-    ("after", "'{ f t 3"),
-    ("again", "@ g 'E n"),
-    ("all", "'O l"),
-    ("also", "'O l s oU"),
-    ("always", "'O l w eI z"),
-    ("am", "{ m"),
-    ("an", "{ n"),
-    ("and", "{ n d"),
-    ("any", "'E n i"),
-    ("api", "'eI p 'i 'aI"),
-    ("are", "A r\\"),
-    ("around", "@ r\\ 'aU n d"),
-    ("as", "{ z"),
-    ("at", "{ t"),
-    ("audio", "'O d i oU"),
-    ("back", "b '{ k"),
-    ("be", "b 'i"),
-    ("because", "b I k 'O z"),
-    ("been", "b 'I n"),
-    ("before", "b I f 'O r\\"),
-    ("being", "b 'i I N"),
-    ("best", "b 'E s t"),
-    ("better", "b 'E 4 3"),
-    ("between", "b I t w 'i n"),
-    ("big", "b 'I g"),
-    ("both", "b 'oU T"),
-    ("but", "b V t"),
-    ("by", "b 'aI"),
-    ("call", "k 'O l"),
-    ("can", "k '{ n"),
-    ("cannot", "k '{ n A t"),
-    ("change", "tS 'eI n dZ"),
-    ("check", "tS 'E k"),
-    ("clear", "k l 'I r\\"),
-    ("code", "k 'oU d"),
-    ("come", "k 'V m"),
-    ("complete", "k @ m p l 'i t"),
-    ("computer", "k @ m p j 'u 4 3"),
-    ("control", "k @ n t r\\ 'oU l"),
-    ("core", "k 'O r\\"),
-    ("could", "k 'U d"),
-    ("cpu", "s 'i p 'i j 'u"),
-    ("data", "d 'eI 4 @"),
-    ("day", "d 'eI"),
-    ("did", "d 'I d"),
-    ("different", "d 'I f r\\ @ n t"),
-    ("do", "d 'u"),
-    ("doctor", "d 'A k t 3"),
-    ("does", "d 'V z"),
-    ("done", "d 'V n"),
-    ("down", "d 'aU n"),
-    ("dr", "d 'A k t 3"),
-    ("each", "'i tS"),
-    ("eight", "'eI t"),
-    ("eighteen", "eI t 'i n"),
-    ("eighty", "'eI 4 i"),
-    ("eleven", "I l 'E v @ n"),
-    ("engine", "'E n dZ I n"),
-    ("english", "'I N g l I S"),
-    ("enough", "I n 'V f"),
-    ("error", "'E r\\ 3"),
-    ("even", "'i v @ n"),
-    ("every", "'E v r\\ i"),
-    ("fast", "f '{ s t"),
-    ("feel", "f 'i l"),
-    ("fifteen", "f I f t 'i n"),
-    ("fifty", "f 'I f t i"),
-    ("filter", "f 'I l t 3"),
-    ("find", "f 'aI n d"),
-    ("fine", "f 'aI n"),
-    ("first", "f '3 s t"),
-    ("five", "f 'aI v"),
-    ("for", "f O r\\"),
-    ("forty", "f 'O r\\ 4 i"),
-    ("four", "f 'O r\\"),
-    ("fourteen", "f O r\\ t 'i n"),
-    ("frame", "f r\\ 'eI m"),
-    ("from", "f r\\ V m"),
-    ("full", "f 'U l"),
-    ("get", "g 'E t"),
-    ("give", "g 'I v"),
-    ("go", "g 'oU"),
-    ("good", "g 'U d"),
-    ("great", "g r\\ 'eI t"),
-    ("had", "h '{ d"),
-    ("happy", "h '{ p i"),
-    ("has", "h '{ z"),
-    ("have", "h '{ v"),
-    ("he", "h 'i"),
-    ("hear", "h 'I r\\"),
-    ("hello", "h @ l 'oU"),
-    ("help", "h 'E l p"),
-    ("her", "h '3"),
-    ("here", "h 'I r\\"),
-    ("hey", "h 'eI"),
-    ("hi", "h 'aI"),
-    ("high", "h 'aI"),
-    ("him", "h 'I m"),
-    ("his", "h 'I z"),
-    ("how", "h 'aU"),
-    ("human", "h j 'u m @ n"),
-    ("hundred", "h 'V n d r\\ @ d"),
-    ("i", "'aI"),
-    ("i'm", "'aI m"),
-    ("if", "I f"),
-    ("in", "I n"),
-    ("input", "'I n p U t"),
-    ("into", "'I n t u"),
-    ("is", "I z"),
-    ("it", "I t"),
-    ("it's", "I t s"),
-    ("its", "I t s"),
-    ("japanese", "dZ ,{ p @ n 'i z"),
-    ("just", "dZ 'V s t"),
-    ("keep", "k 'i p"),
-    ("know", "n 'oU"),
-    ("language", "l '{ N g w I dZ"),
-    ("last", "l '{ s t"),
-    ("let", "l 'E t"),
-    ("light", "l 'aI t"),
-    ("like", "l 'aI k"),
-    ("line", "l 'aI n"),
-    ("listen", "l 'I s @ n"),
-    ("little", "l 'I 4 @ l"),
-    ("live", "l 'I v"),
-    ("load", "l 'oU d"),
-    ("local", "l 'oU k @ l"),
-    ("long", "l 'O N"),
-    ("look", "l 'U k"),
-    ("low", "l 'oU"),
-    ("machine", "m @ S 'i n"),
-    ("make", "m 'eI k"),
-    ("many", "m 'E n i"),
-    ("may", "m 'eI"),
-    ("me", "m 'i"),
-    ("mechanical", "m @ k '{ n I k @ l"),
-    ("metallic", "m @ t '{ l I k"),
-    ("might", "m 'aI t"),
-    ("model", "m 'A d @ l"),
-    ("more", "m 'O r\\"),
-    ("morning", "m 'O r\\ n I N"),
-    ("most", "m 'oU s t"),
-    ("mr", "m 'I s t 3"),
-    ("ms", "m 'I z"),
-    ("much", "m 'V tS"),
-    ("music", "m j 'u z I k"),
-    ("must", "m 'V s t"),
-    ("my", "m 'aI"),
-    ("name", "n 'eI m"),
-    ("need", "n 'i d"),
-    ("neutral", "n 'u t r\\ @ l"),
-    ("never", "n 'E v 3"),
-    ("new", "n 'u"),
-    ("next", "n 'E k s t"),
-    ("nice", "n 'aI s"),
-    ("night", "n 'aI t"),
-    ("nine", "n 'aI n"),
-    ("nineteen", "n aI n t 'i n"),
-    ("ninety", "n 'aI n 4 i"),
-    ("no", "n 'oU"),
-    ("noise", "n 'OI z"),
-    ("not", "n 'A t"),
-    ("now", "n 'aU"),
-    ("number", "n 'V m b 3"),
-    ("of", "@ v"),
-    ("off", "'O f"),
-    ("offline", "'O f l ,aI n"),
-    ("ok", "oU k 'eI"),
-    ("okay", "oU k 'eI"),
-    ("old", "'oU l d"),
-    ("on", "'A n"),
-    ("one", "w 'V n"),
-    ("online", "'A n l ,aI n"),
-    ("only", "'oU n l i"),
-    ("open", "'oU p @ n"),
-    ("or", "O r\\"),
-    ("other", "'V D 3"),
-    ("our", "'aU 3"),
-    ("out", "'aU t"),
-    ("output", "'aU t p U t"),
-    ("over", "'oU v 3"),
-    ("people", "p 'i p @ l"),
-    ("phase", "f 'eI z"),
-    ("phone", "f 'oU n"),
-    ("pitch", "p 'I tS"),
-    ("play", "p l 'eI"),
-    ("please", "p l 'i z"),
-    ("power", "p 'aU 3"),
-    ("preset", "p r\\ 'i s ,E t"),
-    ("project", "p r\\ 'A dZ E k t"),
-    ("pure", "p j 'U r\\"),
-    ("quiet", "k w 'aI @ t"),
-    ("ready", "r\\ 'E d i"),
-    ("real", "r\\ 'i l"),
-    ("really", "r\\ 'i l i"),
-    ("right", "r\\ 'aI t"),
-    ("robot", "r\\ 'oU b A t"),
-    ("robotic", "r\\ oU b 'A 4 I k"),
-    ("run", "r\\ 'V n"),
-    ("rust", "r\\ 'V s t"),
-    ("said", "s 'E d"),
-    ("same", "s 'eI m"),
-    ("sample", "s '{ m p @ l"),
-    ("say", "s 'eI"),
-    ("second", "s 'E k @ n d"),
-    ("see", "s 'i"),
-    ("seven", "s 'E v @ n"),
-    ("seventeen", "s E v @ n t 'i n"),
-    ("seventy", "s 'E v @ n 4 i"),
-    ("she", "S 'i"),
-    ("should", "S 'U d"),
-    ("signal", "s 'I g n @ l"),
-    ("simple", "s 'I m p @ l"),
-    ("six", "s 'I k s"),
-    ("sixteen", "s I k s t 'i n"),
-    ("sixty", "s 'I k s t i"),
-    ("slow", "s l 'oU"),
-    ("small", "s m 'O l"),
-    ("smooth", "s m 'u D"),
-    ("so", "s 'oU"),
-    ("soft", "s 'O f t"),
-    ("some", "s 'V m"),
-    ("something", "s 'V m T I N"),
-    ("sound", "s 'aU n d"),
-    ("spanish", "s p '{ n I S"),
-    ("speak", "s p 'i k"),
-    ("speech", "s p 'i tS"),
-    ("speed", "s p 'i d"),
-    ("start", "s t 'A r\\ t"),
-    ("static", "s t '{ 4 I k"),
-    ("status", "s t '{ 4 @ s"),
-    ("still", "s t 'I l"),
-    ("stop", "s t 'A p"),
-    ("stream", "s t r\\ 'i m"),
-    ("sure", "S 'U r\\"),
-    ("synthesis", "s 'I n T @ s I s"),
-    ("synthesize", "s 'I n T @ s ,aI z"),
-    ("system", "s 'I s t @ m"),
-    ("take", "t 'eI k"),
-    ("talk", "t 'O k"),
-    ("tell", "t 'E l"),
-    ("ten", "t 'E n"),
-    ("test", "t 'E s t"),
-    ("text", "t 'E k s t"),
-    ("than", "D '{ n"),
-    ("thank", "T '{ N k"),
-    ("thanks", "T '{ N k s"),
-    ("that", "D '{ t"),
-    ("the", "D @"),
-    ("their", "D 'E r\\"),
-    ("them", "D 'E m"),
-    ("then", "D 'E n"),
-    ("there", "D 'E r\\"),
-    ("these", "D 'i z"),
-    ("they", "D 'eI"),
-    ("thing", "T 'I N"),
-    ("think", "T 'I N k"),
-    ("thirteen", "T 3 t 'i n"),
-    ("thirty", "T '3 4 i"),
-    ("this", "D 'I s"),
-    ("those", "D 'oU z"),
-    ("though", "D 'oU"),
-    ("thought", "T 'O t"),
-    ("thousand", "T 'aU z @ n d"),
-    ("three", "T r\\ 'i"),
-    ("through", "T r\\ 'u"),
-    ("time", "t 'aI m"),
-    ("to", "t u"),
-    ("today", "t @ d 'eI"),
-    ("too", "t 'u"),
-    ("tts", "t 'i t 'i 'E s"),
-    ("tune", "t 'u n"),
-    ("twelve", "t w 'E l v"),
-    ("twenty", "t w 'E n 4 i"),
-    ("two", "t 'u"),
-    ("up", "'V p"),
-    ("us", "'V s"),
-    ("use", "j 'u z"),
-    ("very", "v 'E r\\ i"),
-    ("voice", "v 'OI s"),
-    ("volume", "v 'A l j u m"),
-    ("vowel", "v 'aU @ l"),
-    ("want", "w 'A n t"),
-    ("was", "w 'V z"),
-    ("water", "w 'O 4 3"),
-    ("wave", "w 'eI v"),
-    ("way", "w 'eI"),
-    ("we", "w 'i"),
-    ("welcome", "w 'E l k @ m"),
-    ("well", "w 'E l"),
-    ("were", "w '3"),
-    ("what", "w 'V t"),
-    ("when", "w 'E n"),
-    ("where", "w 'E r\\"),
-    ("which", "w 'I tS"),
-    ("while", "w 'aI l"),
-    ("who", "h 'u"),
-    ("why", "w 'aI"),
-    ("will", "w 'I l"),
-    ("with", "w 'I D"),
-    ("without", "w I D 'aU t"),
-    ("word", "w '3 d"),
-    ("work", "w '3 k"),
-    ("world", "w '3 l d"),
-    ("would", "w 'U d"),
-    ("write", "r\\ 'aI t"),
-    ("yes", "j 'E s"),
-    ("you", "j 'u"),
-    ("you're", "j 'U r\\"),
-    ("your", "j 'O r\\"),
-    ("zero", "z 'I r\\ oU"),
-];
+/// Zero-allocation binary search + block scan over `EN_CMUDICT_BIN`.
+fn lookup_en_cmudict(word: &str) -> Option<&'static [u8]> {
+    let target = word.as_bytes();
+    if target.is_empty() || target.len() > 64 || !word.is_ascii() {
+        return None;
+    }
+
+    let data = EN_CMUDICT_BIN;
+    if data.len() < 16 || &data[0..4] != b"MSCM" {
+        return None;
+    }
+    let version = read_u32_le(data, 4)?;
+    let num_blocks = read_u32_le(data, 8)? as usize;
+    if version != 1 || num_blocks == 0 {
+        return None;
+    }
+
+    let offsets_end = 16usize.checked_add(num_blocks.checked_mul(4)?)?;
+    let blocks = data.get(offsets_end..)?;
+
+    // Binary search over the first entry of each block (which always has prefix_len == 0).
+    let mut lo = 0usize;
+    let mut hi = num_blocks;
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2;
+        let blk_off = read_u32_le(data, 16 + mid * 4)? as usize;
+        let suffix_len = *blocks.get(blk_off + 2)? as usize;
+        let first_word = blocks.get(blk_off + 3..blk_off + 3 + suffix_len)?;
+        if first_word <= target {
+            lo = mid + 1;
+        } else {
+            hi = mid;
+        }
+    }
+
+    if lo == 0 {
+        return None;
+    }
+
+    // Linear scan inside the single matching block (<= 32 front-coded words).
+    let mut pos = read_u32_le(data, 16 + (lo - 1) * 4)? as usize;
+    let count = *blocks.get(pos)? as usize;
+    pos += 1;
+
+    let mut cur = [0u8; 64];
+    let mut cur_len = 0usize;
+
+    for _ in 0..count {
+        let prefix_len = *blocks.get(pos)? as usize;
+        let suffix_len = *blocks.get(pos + 1)? as usize;
+        pos += 2;
+
+        let suffix = blocks.get(pos..pos + suffix_len)?;
+        pos += suffix_len;
+
+        let phone_len = *blocks.get(pos)? as usize;
+        pos += 1;
+        let phones = blocks.get(pos..pos + phone_len)?;
+        pos += phone_len;
+
+        if prefix_len > cur_len || prefix_len + suffix_len > cur.len() {
+            return None;
+        }
+        cur[prefix_len..prefix_len + suffix_len].copy_from_slice(suffix);
+        cur_len = prefix_len + suffix_len;
+
+        match cur[..cur_len].cmp(target) {
+            std::cmp::Ordering::Equal => return Some(phones),
+            std::cmp::Ordering::Greater => return None,
+            std::cmp::Ordering::Less => {}
+        }
+    }
+    None
+}
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
-    fn en_lexicon_is_strictly_sorted_and_uses_valid_phones() {
-        for pair in EN_LEXICON.windows(2) {
-            assert!(
-                pair[0].0 < pair[1].0,
-                "EN_LEXICON out of order: '{}' >= '{}'",
-                pair[0].0,
-                pair[1].0
-            );
-        }
-        for &(word, pron) in EN_LEXICON {
-            for tok in pron.split_whitespace() {
-                let sym = tok.trim_start_matches(['\'', ',']);
-                assert!(
-                    PhoneId::from_symbol(sym).is_some(),
-                    "EN_LEXICON word '{word}' has invalid phone '{sym}'"
-                );
+    fn cmudict_binary_header_and_lookups_are_valid() {
+        assert!(EN_CMUDICT_BIN.len() < 2_000_000);
+        assert_eq!(&EN_CMUDICT_BIN[0..4], b"MSCM");
+        assert_eq!(read_u32_le(EN_CMUDICT_BIN, 4), Some(1));
+        let num_entries = read_u32_le(EN_CMUDICT_BIN, 12).expect("entry count");
+        assert!(num_entries > 100_000, "expected full CMUdict, got {num_entries}");
+
+        // Spot-check lookups across alphabet boundaries and irregular words.
+        for word in ["a", "colonel", "hello", "mechanical", "psychology", "synthesis", "zebra"] {
+            let packed = lookup_en_cmudict(word).expect("word must exist in CMUdict");
+            assert!(!packed.is_empty());
+            for &b in packed {
+                assert!(PhoneId::from_raw(b & 0x3F).is_some());
+                assert!((b >> 6) <= 2);
             }
         }
+        assert!(lookup_en_cmudict("blorptastic").is_none());
     }
 }

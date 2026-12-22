@@ -238,3 +238,37 @@ fn sibilant_s_stays_crisp_and_balanced_below_vowel_rms() {
     let s_dur = model.base_duration_ms(PhoneId::from_symbol("s").expect("s"));
     assert!(s_dur <= 85.0, "expected brisk /s/ duration <= 85 ms, got {s_dur}");
 }
+
+#[test]
+fn english_cmudict_handles_irregular_words_and_stress() {
+    let syms_of = |word: &str| -> Vec<&'static str> {
+        text_to_tokens(word, Language::En)
+            .expect("en g2p")
+            .into_iter()
+            .map(|t| t.phone.as_symbol())
+            .collect()
+    };
+
+    // Famous irregular English spellings that rule-based LTS cannot guess:
+    assert_eq!(syms_of("colonel"), vec!["k", "3", "n", "@", "l"]);
+    assert_eq!(syms_of("choir"), vec!["k", "w", "aI", "3"]);
+    assert_eq!(syms_of("island"), vec!["aI", "l", "@", "n", "d"]);
+    assert_eq!(syms_of("knight"), vec!["n", "aI", "t"]);
+    assert_eq!(syms_of("queue"), vec!["k", "j", "u"]);
+    assert_eq!(
+        syms_of("psychology"),
+        vec!["s", "aI", "k", "A", "l", "@", "dZ", "i"]
+    );
+    assert_eq!(
+        syms_of("wednesday"),
+        vec!["w", "E", "n", "z", "d", "i"]
+    );
+    // Ensure primary stress lands on the right syllable of "psychology" (2nd syllable A).
+    let psych = text_to_tokens("psychology", Language::En).expect("psych");
+    assert!(
+        psych
+            .iter()
+            .any(|t| t.phone.as_symbol() == "A" && t.stress == Stress::Primary),
+        "expected primary stress on /A/ in psychology: {psych:?}"
+    );
+}

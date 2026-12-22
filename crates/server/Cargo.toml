@@ -1,0 +1,25 @@
+[package]
+name = "ms_server"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+description = "Progressive Ogg Opus HTTP streaming server for Mechanical_Speak"
+
+[[bin]]
+name = "ms_server"
+path = "src/main.rs"
+
+[dependencies]
+axum = "0.8"
+bytes = "1"
+mousiki = "0.2"
+ms_engine = { path = "../engine" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time", "net", "signal"] }
+tokio-stream = "0.1"
+tower-http = { version = "0.6", features = ["fs", "cors"] }
+
+[dev-dependencies]
+http-body-util = "0.1"
+tower = { version = "0.5", features = ["util"] }
