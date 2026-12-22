@@ -108,7 +108,7 @@ fn utterance_stream_respects_frame_size_and_total_samples() {
     while !stream.is_finished() {
         let n = stream.render_frame(&mut buf);
         assert!(n > 0 && n <= 480);
-        assert!(buf[..n].iter().all(|&s| s == 0.0));
+        assert!(buf[..n].iter().all(|&s| s.is_finite() && s.abs() <= 1.0));
         total += n;
     }
     assert_eq!(total, 2_400); // 100 ms @ 24 kHz

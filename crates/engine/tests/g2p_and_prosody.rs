@@ -1,0 +1,240 @@
+//! Multilingual G2P, prosody planning, and end-to-end text-to-PCM tests (`REQ-01`, `REQ-03`, `NFR-05`, `NFR-06`).
+
+use std::sync::Arc;
+
+use ms_engine::g2p::{text_to_tokens, Boundary, Stress};
+use ms_engine::prosody::plan_prosody;
+use ms_engine::{
+    synthesize_text, EngineError, Language, PhoneId, ProsodyOverrides, ProsodyParams, VoiceModel,
+};
+
+const STARTER_MODEL_JSON: &str = include_str!("../../../voices/mech_starter.msv.json");
+
+#[test]
+fn english_g2p_handles_lexicon_numbers_punctuation_and_oov() {
+    let tokens = text_to_tokens("System online. Ready 24?", Language::En).expect("en g2p");
+    assert!(!tokens.is_empty());
+
+    let syms: Vec<&str> = tokens.iter().map(|t| t.phone.as_symbol()).collect();
+    // "system" -> s I s t @ m, "online" -> A n l aI n
+    assert!(syms.contains(&"s") && syms.contains(&"aI"), "unexpected syms: {syms:?}");
+    // Number "24" expanded to words (twenty four -> contains t, w, f, O).
+    assert!(syms.contains(&"f"), "expected number expansion in {syms:?}");
+    // Statement and question boundaries preserved.
+    assert!(tokens.iter().any(|t| t.boundary_after == Boundary::Statement));
+    assert_eq!(
+        tokens.last().expect("non-empty").boundary_after,
+        Boundary::Question
+    );
+    // Primary stress assigned.
+    assert!(tokens.iter().any(|t| t.stress == Stress::Primary));
+
+    // OOV word falls back deterministically via LTS without panicking.
+    let oov = text_to_tokens("blorptastic", Language::En).expect("oov g2p");
+    assert!(oov.len() >= 6);
+    assert!(oov.iter().any(|t| t.phone == PhoneId::from_symbol("b").expect("b")));
+
+    // Empty / whitespace / punctuation-only text returns typed InvalidParam (zero panics).
+    assert!(matches!(
+        text_to_tokens("   !!!  ", Language::En),
+        Err(EngineError::InvalidParam(_))
+    ));
+}
+
+#[test]
+fn japanese_g2p_handles_kana_romaji_allophones_and_hl_accent() {
+    // Hiragana: こんにちは -> k o N\ n i tS i w a (or h a -> w a particle / h a)
+    let kana = text_to_tokens("こんにちは。ふじさん、がっこう！", Language::Ja).expect("ja kana");
+    let syms: Vec<&str> = kana.iter().map(|t| t.phone.as_symbol()).collect();
+    assert!(syms.contains(&"N\\"), "missing moraic N\\ in {syms:?}");
+    assert!(syms.contains(&"tS"), "missing tS in {syms:?}");
+    assert!(syms.contains(&"p\\"), "missing fu -> p\\ in {syms:?}");
+    assert!(syms.contains(&"M"), "missing ja u -> M in {syms:?}");
+    assert!(syms.contains(&"Q"), "missing sokuon Q in {syms:?}");
+
+    // Katakana + long vowel + palatal: メカ・ヒーロー
+    let kata = text_to_tokens("メカ、ヒーロー", Language::Ja).expect("ja kata");
+    let k_syms: Vec<&str> = kata.iter().map(|t| t.phone.as_symbol()).collect();
+    assert!(k_syms.contains(&"C"), "missing hi -> C in {k_syms:?}");
+    assert!(k_syms.contains(&"4"), "missing r -> 4 in {k_syms:?}");
+    assert!(
+        kata.iter().any(|t| t.dur_scale_x100 >= 160),
+        "expected chōonpu long-vowel stretch in {kata:?}"
+    );
+
+    // Romaji fallback works too.
+    let romaji = text_to_tokens("konnichiwa, arigato!", Language::Ja).expect("ja romaji");
+    let r_syms: Vec<&str> = romaji.iter().map(|t| t.phone.as_symbol()).collect();
+    assert!(r_syms.contains(&"tS") && r_syms.contains(&"4"), "romaji syms: {r_syms:?}");
+
+    // H/L pitch accent tags assigned on Japanese tokens.
+    assert!(kana.iter().any(|t| t.pitch_high == Some(false)));
+    assert!(kana.iter().any(|t| t.pitch_high == Some(true)));
+}
+
+#[test]
+fn spanish_g2p_handles_orthography_and_accent_stress() {
+    let tokens = text_to_tokens("Hola, perro. ¿Cómo estás niño? Chico, queso.", Language::Es)
+        .expect("es g2p");
+    let syms: Vec<&str> = tokens.iter().map(|t| t.phone.as_symbol()).collect();
+
+    // Silent 'h' in Hola -> starts with 'o', not 'h'.
+    assert_eq!(syms[0], "o", "expected silent h in Hola: {syms:?}");
+    // Double 'rr' -> trill 'rr', 'ñ' -> 'J', 'ch' -> 'tS', 'qu' -> 'k'.
+    assert!(syms.contains(&"rr"), "missing trill rr in {syms:?}");
+    assert!(syms.contains(&"J"), "missing ñ -> J in {syms:?}");
+    assert!(syms.contains(&"tS"), "missing ch -> tS in {syms:?}");
+    assert!(syms.contains(&"k"), "missing qu -> k in {syms:?}");
+    assert!(tokens.iter().any(|t| t.boundary_after == Boundary::Question));
+
+    // Single intervocalic 'r' -> tap '4', initial 'r' -> trill 'rr'.
+    let r_test = text_to_tokens("rosa pero", Language::Es).expect("es r");
+    let r_syms: Vec<&str> = r_test.iter().map(|t| t.phone.as_symbol()).collect();
+    assert_eq!(r_syms[0], "rr", "initial r must be trill: {r_syms:?}");
+    assert!(r_syms.contains(&"4"), "intervocalic r must be tap 4: {r_syms:?}");
+}
+
+#[test]
+fn prosody_shapes_question_rise_stress_and_japanese_hl() {
+    let model = VoiceModel::from_json_str(STARTER_MODEL_JSON).expect("starter model");
+    let params = ProsodyParams::from_speaker(&model.speaker);
+
+    let stmt_toks = text_to_tokens("System online.", Language::En).expect("stmt");
+    let ques_toks = text_to_tokens("System online?", Language::En).expect("ques");
+    let stmt_ev = plan_prosody(&stmt_toks, &model, &params);
+    let ques_ev = plan_prosody(&ques_toks, &model, &params);
+
+    let last_voiced_f0 = |evs: &[ms_engine::PhoneEvent]| -> f32 {
+        evs.iter()
+            .rev()
+            .find(|e| e.phone != PhoneId::SIL)
+            .expect("voiced phone")
+            .f0_hz
+    };
+    assert!(
+        last_voiced_f0(&ques_ev) > last_voiced_f0(&stmt_ev) + 25.0,
+        "expected question F0 rise over statement: stmt={}, ques={}",
+        last_voiced_f0(&stmt_ev),
+        last_voiced_f0(&ques_ev)
+    );
+
+    // Japanese L-H pitch accent: second mora vowel should be noticeably higher than first mora.
+    let ja_toks = text_to_tokens("こんにちは", Language::Ja).expect("ja");
+    let ja_ev = plan_prosody(&ja_toks, &model, &params);
+    let first_v = ja_ev
+        .iter()
+        .find(|e| e.phone == PhoneId::from_symbol("o").expect("o"))
+        .expect("first vowel o");
+    let later_v = ja_ev
+        .iter()
+        .find(|e| e.phone == PhoneId::from_symbol("i").expect("i"))
+        .expect("high mora vowel i");
+    assert!(
+        later_v.f0_hz > first_v.f0_hz + 15.0,
+        "expected Japanese L->H pitch lift: first_o={}, high_i={}",
+        first_v.f0_hz,
+        later_v.f0_hz
+    );
+}
+
+#[test]
+fn end_to_end_synthesize_text_renders_en_ja_es_cleanly() {
+    let model = Arc::new(VoiceModel::from_json_str(STARTER_MODEL_JSON).expect("starter model"));
+    let params = ProsodyParams::resolve(&model, Some("robotic"), &ProsodyOverrides::default())
+        .expect("robotic");
+
+    let cases = [
+        (Language::En, "System online. Ready for synthesis!"),
+        (Language::Ja, "こんにちは、メカニカルスピークです。"),
+        (Language::Es, "Hola mundo. ¿Sistema en línea?"),
+    ];
+
+    for (lang, text) in cases {
+        let mut stream =
+            synthesize_text(Arc::clone(&model), text, lang, params.clone()).expect("synth");
+        let mut pcm = Vec::new();
+        let mut frame = [0.0_f32; 480];
+        while !stream.is_finished() {
+            let n = stream.render_frame(&mut frame);
+            assert!(n > 0);
+            pcm.extend_from_slice(&frame[..n]);
+        }
+
+        assert!(pcm.len() > 12_000, "expected >= 0.5s audio for '{text}'");
+        assert!(
+            pcm.iter().all(|s| s.is_finite() && s.abs() <= 1.0),
+            "non-finite or clipped sample on '{text}'"
+        );
+        let rms = (pcm.iter().map(|&s| s * s).sum::<f32>() / (pcm.len() as f32)).sqrt();
+        assert!(rms > 0.03, "expected audible speech for '{text}', got rms={rms}");
+    }
+}
+
+#[test]
+fn prosody_f0_contour_is_smooth_without_erratic_jumps() {
+    let model = VoiceModel::from_json_str(STARTER_MODEL_JSON).expect("starter model");
+    let params = ProsodyParams::resolve(&model, Some("robotic"), &ProsodyOverrides::default())
+        .expect("robotic");
+
+    for (lang, text) in [
+        (Language::Es, "Hola mundo. ¿El sistema está listo para hablar?"),
+        (Language::En, "Hello world! System online, ready for speech synthesis?"),
+    ] {
+        let tokens = text_to_tokens(text, lang).expect("g2p");
+        let events = plan_prosody(&tokens, &model, &params);
+        for pair in events.windows(2) {
+            if pair[0].phone == PhoneId::SIL || pair[1].phone == PhoneId::SIL {
+                continue;
+            }
+            let delta_semi = (12.0 * (pair[1].f0_hz / pair[0].f0_hz).log2()).abs();
+            assert!(
+                delta_semi <= 1.85,
+                "abrupt F0 jump ({delta_semi:.2} st) between {:?} ({:.1} Hz) and {:?} ({:.1} Hz) in '{text}'",
+                pair[0].phone.as_symbol(),
+                pair[0].f0_hz,
+                pair[1].phone.as_symbol(),
+                pair[1].f0_hz
+            );
+        }
+    }
+}
+
+#[test]
+fn sibilant_s_stays_crisp_and_balanced_below_vowel_rms() {
+    let model = Arc::new(VoiceModel::from_json_str(STARTER_MODEL_JSON).expect("starter model"));
+    let params = ProsodyParams::resolve(&model, Some("robotic"), &ProsodyOverrides::default())
+        .expect("robotic");
+
+    let render_single = |sym: &str| -> f32 {
+        let phone = PhoneId::from_symbol(sym).expect("phone");
+        let events = vec![ms_engine::PhoneEvent {
+            phone,
+            duration_ms: 160.0,
+            f0_hz: 245.0,
+            gain_scale: 1.0,
+        }];
+        let mut stream =
+            ms_engine::UtteranceStream::new(Arc::clone(&model), events, params.clone()).expect("s");
+        let mut pcm = Vec::new();
+        let mut frame = [0.0_f32; 480];
+        while !stream.is_finished() {
+            let n = stream.render_frame(&mut frame);
+            pcm.extend_from_slice(&frame[..n]);
+        }
+        let steady = &pcm[960..3360];
+        (steady.iter().map(|&s| s * s).sum::<f32>() / steady.len() as f32).sqrt()
+    };
+
+    let rms_a = render_single("a");
+    let rms_s = render_single("s");
+    // Natural /s/ should be audible yet clearly below vowel RMS (roughly 0.15x..0.55x of /a/).
+    assert!(
+        rms_s > 0.10 * rms_a && rms_s < 0.55 * rms_a,
+        "unbalanced /s/ vs /a/ RMS: rms_s={rms_s:.4}, rms_a={rms_a:.4} (ratio={:.2})",
+        rms_s / rms_a.max(1e-6)
+    );
+
+    // Base duration of /s/ should be brisker than full vowels (< 90 ms).
+    let s_dur = model.base_duration_ms(PhoneId::from_symbol("s").expect("s"));
+    assert!(s_dur <= 85.0, "expected brisk /s/ duration <= 85 ms, got {s_dur}");
+}

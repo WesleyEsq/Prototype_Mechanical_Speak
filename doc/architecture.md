@@ -17,7 +17,10 @@ Mechanical_Speak/
 │   ├── chat-web/      # [Phase 2] Svelte 5 + TS progressive Opus chat client
 │   └── ide/           # [Phase 4] Svelte 5 + TS + Canvas 2D frontend + src-tauri/ (ms_ide)
 ├── voices/            # Hand-authored starter .msv.json voice presets (audio-free, git-tracked)
-├── artifacts/         # Git-ignored raw voicebanks, WAVs, native corpora, stage checkpoints
+├── tools/
+│   └── audio-lab/     # Zero-venv Python audio diagnostics, spectrogram PNGs, A/B compare & sweep CLI
+├── .agents/skills/    # Workspace agent skills (e.g., audio-lab)
+├── artifacts/         # Git-ignored raw voicebanks, WAVs, spectrogram PNGs, native corpora, checkpoints
 └── doc/               # SRS + companion specifications
 ```
 
@@ -41,7 +44,7 @@ Hard dependency DAG (`->` means "depends on"):
 **Invariants (`REQ-07`, `NFR-03`):**
 1. `ms_engine` never links GUI, HTTP, async runtimes, C `libopus`, FFT/LPC solvers, or WAV/corpus parsers.
 2. SBC deployments compile only `ms_engine` (embedded library) or `ms_server` (HTTP appliance).
-3. Legacy formats (`oto.ini`, `TextGrid`) never enter `crates/*`; optional one-off conversion scripts live outside the core workspace.
+3. Legacy formats (`oto.ini`, `TextGrid`) never enter `crates/*`; optional developer/agent utilities (such as `tools/audio-lab/`) and any future converter scripts stay outside the Cargo workspace.
 
 ## 4. Runtime Data & Streaming Flow
 Pull-driven pipeline keeping memory flat (`< 32 MB` per voice, `NFR-01`):

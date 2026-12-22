@@ -1,0 +1,856 @@
+//! DSP invariant tests for Milestone 1.1 (`REQ-02`, `REQ-03`, `NFR-05`, `NFR-06`).
+
+use std::f32::consts::PI;
+use std::sync::Arc;
+
+use ms_engine::dsp::{
+    enforce_lsp_stability, lpc_to_lsp, lpc_to_parcor, lsp_to_lpc, lsp_to_parcor, warp_lsp,
+    FiveBandBank, LatticeFilter, MetallicStage, PitchQuantizer, Xorshift32,
+};
+use ms_engine::{
+    EngineError, PhoneEvent, PhoneId, ProsodyOverrides, ProsodyParams, UtteranceStream, VoiceModel,
+    PHONE_SYMBOLS,
+};
+
+const STARTER_MODEL_JSON: &str = include_str!("../../../voices/mech_starter.msv.json");
+
+fn make_stable_test_lpc(order: usize) -> Vec<f32> {
+    // Build a guaranteed-stable all-pole filter from conjugate pole pairs.
+    let mut poly = vec![1.0_f64];
+    let pairs = order / 2;
+    for k in 0..pairs {
+        let freq = PI as f64 * (k as f64 + 0.6) / (pairs as f64 + 0.5);
+        let radius = 0.72 + 0.18 * ((k % 3) as f64 / 2.0);
+        let c1 = -2.0 * radius * freq.cos();
+        let c2 = radius * radius;
+        let mut next = vec![0.0_f64; poly.len() + 2];
+        for (i, &v) in poly.iter().enumerate() {
+            next[i] += v;
+            next[i + 1] += v * c1;
+            next[i + 2] += v * c2;
+        }
+        poly = next;
+    }
+    poly[1..].iter().map(|&v| v as f32).collect()
+}
+
+#[test]
+fn lpc_to_lsp_to_lpc_round_trips_within_tolerance() {
+    for order in [12usize, 24, 32] {
+        let a_orig = make_stable_test_lpc(order);
+        let mut lsp = vec![0.0_f32; order];
+        assert!(lpc_to_lsp(&a_orig, &mut lsp), "lpc_to_lsp failed for order {order}");
+
+        for pair in lsp.windows(2) {
+            assert!(pair[0] > 0.0 && pair[1] < PI && pair[1] > pair[0]);
+        }
+
+        let mut a_back = vec![0.0_f32; order];
+        lsp_to_lpc(&lsp, &mut a_back);
+
+        for (i, (&orig, &back)) in a_orig.iter().zip(a_back.iter()).enumerate() {
+            let err = (orig - back).abs();
+            assert!(
+                err < 1e-4,
+                "order {order} coeff {i}: orig={orig}, back={back}, err={err}"
+            );
+        }
+    }
+}
+
+#[test]
+fn parcor_stepdown_normalizes_lattice_white_noise_energy() {
+    let a = make_stable_test_lpc(24);
+    let mut k = [0.0_f32; 24];
+    let g_norm = lpc_to_parcor(&a, &mut k);
+
+    assert!(g_norm.is_finite() && g_norm > 0.0 && g_norm <= 1.0);
+    for &ki in &k {
+        assert!(ki.is_finite() && ki.abs() < 1.0);
+    }
+
+    // Impulse response squared sum of normalized lattice g_norm / A(z) must equal 1.0.
+    let mut filter = LatticeFilter::new(24);
+    let mut energy = 0.0_f64;
+    for n in 0..4096 {
+        let x = if n == 0 { 1.0 } else { 0.0 };
+        let y = filter.process_sample(x, &k);
+        energy += (y as f64) * (y as f64);
+    }
+    assert!(
+        (energy - 1.0).abs() < 1e-2,
+        "expected unit white-noise gain, got impulse energy {energy}"
+    );
+}
+
+#[test]
+fn bilinear_warp_shifts_direction_and_inverts() {
+    let base: Vec<f32> = (1..=24).map(|i| PI * (i as f32) / 25.0).collect();
+    let mut up = [0.0_f32; 24];
+    let mut back = [0.0_f32; 24];
+
+    warp_lsp(&base, 0.20, &mut up);
+    assert!(up[10] > base[10], "positive warp should shift frequencies up");
+
+    warp_lsp(&up, -0.20, &mut back);
+    for (i, (&b, &r)) in base.iter().zip(back.iter()).enumerate() {
+        assert!((b - r).abs() < 1e-4, "warp inverse mismatch at {i}: {b} vs {r}");
+    }
+}
+
+#[test]
+fn stability_fuzz_10000_random_lsp_vectors() {
+    let mut rng = Xorshift32::new(0x5EED_1234);
+    let mut filter = LatticeFilter::new(24);
+    let mut lsp = [0.0_f32; 24];
+    let mut k = [0.0_f32; 24];
+
+    for iter in 0..10_000 {
+        for (i, w) in lsp.iter_mut().enumerate() {
+            // Mix wide random angles and near-colliding clusters.
+            if iter % 5 == 0 {
+                *w = 1.2 + 0.0005 * (i as f32) + 0.001 * rng.next_unit_noise();
+            } else {
+                *w = (rng.next_f32_01() * 1.2 - 0.1) * PI;
+            }
+        }
+        enforce_lsp_stability(&mut lsp);
+        let _g = lsp_to_parcor(&lsp, &mut k);
+
+        for _ in 0..4 {
+            let y = filter.process_sample(rng.next_unit_noise() * 0.25, &k);
+            assert!(y.is_finite(), "NaN/Inf on fuzz iteration {iter}");
+            assert!(y.abs() < 25.0, "runaway amplitude {y} on fuzz iteration {iter}");
+        }
+    }
+
+    // Verify clean decay to silence (< -60 dBFS) within 100 ms (2400 samples @ 24 kHz).
+    let mut peak_tail = 0.0_f32;
+    for n in 0..2400 {
+        let y = filter.process_sample(0.0, &k);
+        assert!(y.is_finite());
+        if n >= 2160 {
+            peak_tail = peak_tail.max(y.abs());
+        }
+    }
+    assert!(
+        peak_tail < 1e-3,
+        "expected decay < -60 dBFS (1e-3), got {peak_tail}"
+    );
+}
+
+#[test]
+fn chunk_continuity_20ms_frames_match_contiguous_render() {
+    let model = Arc::new(VoiceModel::from_json_str(STARTER_MODEL_JSON).expect("starter model"));
+    let params = ProsodyParams::from_speaker(&model.speaker);
+    let events = vec![
+        PhoneEvent {
+            phone: PhoneId::from_symbol("a").expect("a"),
+            duration_ms: 200.0,
+            f0_hz: 245.0,
+            gain_scale: 1.0,
+        },
+        PhoneEvent {
+            phone: PhoneId::from_symbol("i").expect("i"),
+            duration_ms: 200.0,
+            f0_hz: 260.0,
+            gain_scale: 1.0,
+        },
+    ];
+
+    let mut chunked_stream =
+        UtteranceStream::new(Arc::clone(&model), events.clone(), params.clone()).expect("chunked");
+    let mut chunked = Vec::new();
+    let mut frame = [0.0_f32; 480];
+    while !chunked_stream.is_finished() {
+        let n = chunked_stream.render_frame(&mut frame);
+        chunked.extend_from_slice(&frame[..n]);
+    }
+
+    let mut single_stream = UtteranceStream::new(model, events, params).expect("single");
+    let mut single = vec![0.0_f32; chunked.len()];
+    let mut offset = 0;
+    while offset < single.len() {
+        let n = single_stream.render_frame(&mut single[offset..]);
+        assert!(n > 0);
+        offset += n;
+    }
+
+    assert_eq!(chunked.len(), 9_600); // 400 ms @ 24 kHz
+    for (i, (&c, &s)) in chunked.iter().zip(single.iter()).enumerate() {
+        assert!(
+            (c - s).abs() <= 1e-7,
+            "chunk mismatch at sample {i}: {c} vs {s}"
+        );
+    }
+}
+
+#[test]
+fn acoustic_target_vowel_has_audible_energy_and_accurate_f0() {
+    let model = Arc::new(VoiceModel::from_json_str(STARTER_MODEL_JSON).expect("starter model"));
+    let mut params = ProsodyParams::from_speaker(&model.speaker);
+    params.jitter = 0.0;
+    params.shimmer = 0.0;
+    params.pitch_quantize = 0.0;
+    params.breathiness = 0.0;
+
+    let target_f0 = 240.0_f32;
+    let events = vec![
+        PhoneEvent {
+            phone: PhoneId::from_symbol("a").expect("a"),
+            duration_ms: 300.0,
+            f0_hz: target_f0,
+            gain_scale: 1.0,
+        },
+        PhoneEvent {
+            phone: PhoneId::SIL,
+            duration_ms: 120.0,
+            f0_hz: target_f0,
+            gain_scale: 1.0,
+        },
+    ];
+
+    let mut stream = UtteranceStream::new(model, events, params).expect("stream");
+    let mut pcm = Vec::new();
+    let mut frame = [0.0_f32; 480];
+    while !stream.is_finished() {
+        let n = stream.render_frame(&mut frame);
+        pcm.extend_from_slice(&frame[..n]);
+    }
+
+    assert!(pcm.iter().all(|s| s.is_finite() && s.abs() <= 1.0));
+
+    // Steady region of vowel (100 ms..260 ms -> samples 2400..6240 @ 24 kHz).
+    let steady = &pcm[2400..6240];
+    let rms = (steady.iter().map(|&s| s * s).sum::<f32>() / steady.len() as f32).sqrt();
+    assert!(rms > 0.02 && rms < 0.8, "unexpected vowel RMS: {rms}");
+
+    // Estimate F0 via normalized autocorrelation across [100 Hz..450 Hz] (lags 53..240).
+    let fs = 24_000.0_f32;
+    let mut best_lag = 0usize;
+    let mut best_corr = f32::NEG_INFINITY;
+    for lag in 53..=240 {
+        let mut sum = 0.0_f32;
+        for i in 0..(steady.len() - lag) {
+            sum += steady[i] * steady[i + lag];
+        }
+        if sum > best_corr {
+            best_corr = sum;
+            best_lag = lag;
+        }
+    }
+    let est_f0 = fs / (best_lag as f32);
+    assert!(
+        (est_f0 - target_f0).abs() <= 2.5,
+        "expected F0 near {target_f0} Hz, estimated {est_f0} Hz (lag={best_lag})"
+    );
+
+    // Silence tail (last 20 ms of 120 ms SIL) must decay below -60 dBFS.
+    let tail = &pcm[pcm.len() - 480..];
+    let tail_peak = tail.iter().fold(0.0_f32, |m, &s| m.max(s.abs()));
+    assert!(
+        tail_peak < 1e-3,
+        "expected SIL tail < -60 dBFS (1e-3), got {tail_peak}"
+    );
+}
+
+fn band_power(samples: &[f32], fs: f32, f_lo: f32, f_hi: f32) -> f32 {
+    // Simple Goertzel/DFT power sum across 40 Hz bins for deterministic spectral checks.
+    let n = samples.len();
+    let mut total = 0.0_f64;
+    let mut f = f_lo;
+    while f <= f_hi {
+        let w = 2.0 * std::f64::consts::PI * (f as f64) / (fs as f64);
+        let mut re = 0.0_f64;
+        let mut im = 0.0_f64;
+        for (i, &s) in samples.iter().enumerate() {
+            let ang = w * (i as f64);
+            re += (s as f64) * ang.cos();
+            im -= (s as f64) * ang.sin();
+        }
+        total += (re * re + im * im) / ((n * n) as f64);
+        f += 40.0;
+    }
+    total as f32
+}
+
+#[test]
+fn vowel_spectral_envelopes_distinguish_a_and_i_and_keep_f0_rms_balanced() {
+    let model = Arc::new(VoiceModel::from_json_str(STARTER_MODEL_JSON).expect("starter model"));
+
+    let render_vowel = |sym: &str, f0: f32| -> Vec<f32> {
+        let mut params = ProsodyParams::from_speaker(&model.speaker);
+        params.breathiness = 0.0;
+        let events = vec![PhoneEvent {
+            phone: PhoneId::from_symbol(sym).expect("vowel"),
+            duration_ms: 200.0,
+            f0_hz: f0,
+            gain_scale: 1.0,
+        }];
+        let mut stream = UtteranceStream::new(Arc::clone(&model), events, params).expect("stream");
+        let mut out = Vec::new();
+        let mut frame = [0.0_f32; 480];
+        while !stream.is_finished() {
+            let n = stream.render_frame(&mut frame);
+            out.extend_from_slice(&frame[..n]);
+        }
+        out
+    };
+
+    let pcm_a = render_vowel("a", 240.0);
+    let pcm_i = render_vowel("i", 240.0);
+    let steady_a = &pcm_a[1920..4320];
+    let steady_i = &pcm_i[1920..4320];
+
+    // /a/ has strong F1/F2 in [700..1600 Hz]; /i/ has strong F2/F3 in [2200..3500 Hz].
+    let a_mid = band_power(steady_a, 24_000.0, 700.0, 1600.0);
+    let a_hi = band_power(steady_a, 24_000.0, 2200.0, 3500.0);
+    let i_mid = band_power(steady_i, 24_000.0, 700.0, 1600.0);
+    let i_hi = band_power(steady_i, 24_000.0, 2200.0, 3500.0);
+
+    assert!(
+        (i_hi / i_mid.max(1e-12)) > 4.0 * (a_hi / a_mid.max(1e-12)),
+        "expected /i/ to have much higher F2-high/mid ratio than /a/: a=({a_mid},{a_hi}), i=({i_mid},{i_hi})"
+    );
+
+    // F0-RMS balance check across 160 Hz vs 480 Hz (3x pitch span) stays within +-3 dB.
+    let low_f0 = render_vowel("a", 160.0);
+    let high_f0 = render_vowel("a", 480.0);
+    let rms = |xs: &[f32]| (xs.iter().map(|&s| s * s).sum::<f32>() / xs.len() as f32).sqrt();
+    let ratio = rms(&high_f0[1920..4320]) / rms(&low_f0[1920..4320]).max(1e-6);
+    assert!(
+        (0.65..=1.55).contains(&ratio),
+        "expected balanced RMS across 160..480 Hz, got ratio {ratio}"
+    );
+}
+
+#[test]
+fn five_band_crossover_sums_flat_across_spectrum() {
+    for fs in [24_000_u32, 48_000_u32] {
+        let mut bank = FiveBandBank::new(fs);
+        let n = 2048usize;
+        let mut sum_ir = vec![0.0_f32; n];
+        for (i, slot) in sum_ir.iter_mut().enumerate() {
+            let x = if i == 0 { 1.0 } else { 0.0 };
+            let bands = bank.split(x);
+            *slot = bands.iter().sum();
+        }
+
+        // Verify all-pass flat magnitude across every crossover frequency and band center.
+        let test_freqs = [
+            100.0_f32, 500.0, 1000.0, 1750.0, 2500.0, 3500.0, 4500.0, 6000.0, 7500.0, 10000.0,
+        ];
+        for &f in &test_freqs {
+            let w = 2.0 * std::f64::consts::PI * (f as f64) / (fs as f64);
+            let mut re = 0.0_f64;
+            let mut im = 0.0_f64;
+            for (i, &s) in sum_ir.iter().enumerate() {
+                let ang = w * (i as f64);
+                re += (s as f64) * ang.cos();
+                im -= (s as f64) * ang.sin();
+            }
+            let mag = (re * re + im * im).sqrt();
+            assert!(
+                (mag - 1.0).abs() < 2e-3,
+                "crossover sum magnitude mismatch at {f} Hz (fs={fs}): got {mag}"
+            );
+        }
+    }
+}
+
+#[test]
+fn all_56_phones_render_cleanly_from_starter_model() {
+    let model = Arc::new(VoiceModel::from_json_str(STARTER_MODEL_JSON).expect("starter model"));
+    let params = ProsodyParams::from_speaker(&model.speaker);
+
+    for (idx, &sym) in PHONE_SYMBOLS.iter().enumerate() {
+        let phone = PhoneId::from_raw(idx as u8).expect("valid id");
+        let events = vec![
+            PhoneEvent {
+                phone,
+                duration_ms: 140.0,
+                f0_hz: 240.0,
+                gain_scale: 1.0,
+            },
+            PhoneEvent {
+                phone: PhoneId::SIL,
+                duration_ms: 40.0,
+                f0_hz: 240.0,
+                gain_scale: 1.0,
+            },
+        ];
+
+        let mut stream = UtteranceStream::new(Arc::clone(&model), events, params.clone())
+            .expect("stream init");
+        let mut pcm = Vec::new();
+        let mut frame = [0.0_f32; 480];
+        while !stream.is_finished() {
+            let n = stream.render_frame(&mut frame);
+            pcm.extend_from_slice(&frame[..n]);
+        }
+
+        assert!(
+            pcm.iter().all(|s| s.is_finite() && s.abs() <= 1.0),
+            "non-finite or out-of-range sample on phone '{sym}'"
+        );
+
+        let peak = pcm.iter().fold(0.0_f32, |m, &s| m.max(s.abs()));
+        if sym == "SIL" || sym == "Q" {
+            assert!(peak < 1e-4, "expected silent phone '{sym}', got peak {peak}");
+        } else {
+            assert!(
+                peak > 0.005,
+                "expected audible signal for phone '{sym}', got peak {peak}"
+            );
+        }
+    }
+}
+
+#[test]
+fn voiced_vs_unvoiced_fricatives_separate_low_and_high_bands() {
+    let model = Arc::new(VoiceModel::from_json_str(STARTER_MODEL_JSON).expect("starter model"));
+    let render = |sym: &str| -> Vec<f32> {
+        let mut params = ProsodyParams::from_speaker(&model.speaker);
+        params.breathiness = 0.0;
+        let events = vec![PhoneEvent {
+            phone: PhoneId::from_symbol(sym).expect("phone"),
+            duration_ms: 200.0,
+            f0_hz: 240.0,
+            gain_scale: 1.0,
+        }];
+        let mut stream = UtteranceStream::new(Arc::clone(&model), events, params).expect("stream");
+        let mut pcm = Vec::new();
+        let mut frame = [0.0_f32; 480];
+        while !stream.is_finished() {
+            let n = stream.render_frame(&mut frame);
+            pcm.extend_from_slice(&frame[..n]);
+        }
+        pcm
+    };
+
+    let s_pcm = render("s");
+    let z_pcm = render("z");
+    let s_mid = &s_pcm[1920..4320];
+    let z_mid = &z_pcm[1920..4320];
+
+    let s_low = band_power(s_mid, 24_000.0, 120.0, 900.0);
+    let s_hi = band_power(s_mid, 24_000.0, 4200.0, 9000.0);
+    let z_low = band_power(z_mid, 24_000.0, 120.0, 900.0);
+    let z_hi = band_power(z_mid, 24_000.0, 4200.0, 9000.0);
+
+    // /s/ should be overwhelmingly high-frequency sibilant; /z/ adds strong low-band voicing.
+    assert!(
+        s_hi > 5.0 * s_low,
+        "expected /s/ high-band > 5x low-band: low={s_low}, hi={s_hi}"
+    );
+    assert!(
+        z_low > 3.0 * s_low && z_hi > 0.0,
+        "expected /z/ low-band voicing > 3x /s/: s_low={s_low}, z_low={z_low}, z_hi={z_hi}"
+    );
+}
+
+#[test]
+fn plosives_have_closure_dip_and_diphthongs_shift_formants() {
+    let model = Arc::new(VoiceModel::from_json_str(STARTER_MODEL_JSON).expect("starter model"));
+    let params = ProsodyParams::from_speaker(&model.speaker);
+
+    // Plosive /k/ followed by /a/ should be quiet during closure and energetic during burst.
+    let ka_events = vec![
+        PhoneEvent {
+            phone: PhoneId::from_symbol("k").expect("k"),
+            duration_ms: 90.0,
+            f0_hz: 240.0,
+            gain_scale: 1.0,
+        },
+        PhoneEvent {
+            phone: PhoneId::from_symbol("a").expect("a"),
+            duration_ms: 140.0,
+            f0_hz: 240.0,
+            gain_scale: 1.0,
+        },
+    ];
+    let mut stream = UtteranceStream::new(Arc::clone(&model), ka_events, params.clone()).expect("ka");
+    let mut ka_pcm = Vec::new();
+    let mut frame = [0.0_f32; 480];
+    while !stream.is_finished() {
+        let n = stream.render_frame(&mut frame);
+        ka_pcm.extend_from_slice(&frame[..n]);
+    }
+    let rms = |xs: &[f32]| (xs.iter().map(|&s| s * s).sum::<f32>() / xs.len() as f32).sqrt();
+    let closure_rms = rms(&ka_pcm[120..960]); // 5..40 ms (closure)
+    let burst_rms = rms(&ka_pcm[1200..1920]); // 50..80 ms (burst + VOT)
+    assert!(
+        burst_rms > 3.0 * closure_rms.max(1e-5),
+        "expected plosive burst louder than closure: closure={closure_rms}, burst={burst_rms}"
+    );
+
+    // Diphthong /aI/ starts near /a/ (strong 700..1600 Hz) and glides to /i/ (strong 2200..3500 Hz).
+    let ai_events = vec![PhoneEvent {
+        phone: PhoneId::from_symbol("aI").expect("aI"),
+        duration_ms: 260.0,
+        f0_hz: 240.0,
+        gain_scale: 1.0,
+    }];
+    let mut ai_stream = UtteranceStream::new(model, ai_events, params).expect("aI");
+    let mut ai_pcm = Vec::new();
+    while !ai_stream.is_finished() {
+        let n = ai_stream.render_frame(&mut frame);
+        ai_pcm.extend_from_slice(&frame[..n]);
+    }
+    let start_slice = &ai_pcm[480..1680]; // 20..70 ms
+    let end_slice = &ai_pcm[4560..5760]; // 190..240 ms
+    let start_ratio = band_power(start_slice, 24_000.0, 2200.0, 3500.0)
+        / band_power(start_slice, 24_000.0, 700.0, 1600.0).max(1e-12);
+    let end_ratio = band_power(end_slice, 24_000.0, 2200.0, 3500.0)
+        / band_power(end_slice, 24_000.0, 700.0, 1600.0).max(1e-12);
+    assert!(
+        end_ratio > 2.5 * start_ratio,
+        "expected /aI/ high/mid ratio to rise across glide: start={start_ratio}, end={end_ratio}"
+    );
+}
+
+#[test]
+fn parameter_sweeps_clarity_breathiness_warp_speed_volume() {
+    let model = Arc::new(VoiceModel::from_json_str(STARTER_MODEL_JSON).expect("starter model"));
+    let render_with = |mutator: fn(&mut ProsodyParams)| -> Vec<f32> {
+        let mut params = ProsodyParams::from_speaker(&model.speaker);
+        params.breathiness = 0.0;
+        params.clarity = 0.0;
+        params.pitch_quantize = 0.0;
+        params.jitter = 0.0;
+        params.shimmer = 0.0;
+        params.metallic_resonance = 0.0;
+        mutator(&mut params);
+        let events = vec![PhoneEvent {
+            phone: PhoneId::from_symbol("a").expect("a"),
+            duration_ms: 200.0,
+            f0_hz: 240.0,
+            gain_scale: 1.0,
+        }];
+        let mut stream = UtteranceStream::new(Arc::clone(&model), events, params).expect("stream");
+        let mut pcm = Vec::new();
+        let mut frame = [0.0_f32; 480];
+        while !stream.is_finished() {
+            let n = stream.render_frame(&mut frame);
+            pcm.extend_from_slice(&frame[..n]);
+        }
+        assert!(pcm.iter().all(|s| s.is_finite() && s.abs() <= 1.0));
+        pcm
+    };
+
+    let rms = |xs: &[f32]| (xs.iter().map(|&s| s * s).sum::<f32>() / xs.len() as f32).sqrt();
+
+    let base = render_with(|_| {});
+    let clear = render_with(|p| p.clarity = 1.0);
+    let breathy = render_with(|p| p.breathiness = 0.85);
+    let warped = render_with(|p| p.tract_warp = 0.25);
+    let fast = render_with(|p| p.speed = 2.0);
+    let quiet = render_with(|p| p.volume = 0.4);
+
+    // Speed scales output duration cleanly.
+    assert_eq!(fast.len(), base.len() / 2);
+
+    // Volume reduces RMS cleanly.
+    let base_rms = rms(&base[1920..4320]);
+    let quiet_rms = rms(&quiet[1920..4320]);
+    assert!(quiet_rms < 0.6 * base_rms);
+
+    // Postfilter AGC keeps RMS balanced (within +-3 dB) while measurably changing waveform.
+    let clear_rms = rms(&clear[1920..4320]);
+    let agc_ratio = clear_rms / base_rms.max(1e-6);
+    assert!(
+        (0.70..=1.45).contains(&agc_ratio),
+        "postfilter AGC out of bounds: ratio={agc_ratio}"
+    );
+    let clear_diff: f32 = base[1920..4320]
+        .iter()
+        .zip(&clear[1920..4320])
+        .map(|(a, b)| (a - b).abs())
+        .sum::<f32>()
+        / 2400.0;
+    assert!(clear_diff > 0.005, "clarity=1.0 had negligible effect: {clear_diff}");
+
+    // Breathiness raises inter-harmonic aperiodic noise in high bands (4.5..9.5 kHz)
+    // measured halfway between 240 Hz harmonics at (k + 0.5) * 240 Hz.
+    let interharmonic_power = |samples: &[f32]| -> f32 {
+        let n = samples.len();
+        let mut total = 0.0_f64;
+        for k in 19..=39 {
+            let f = (k as f64 + 0.5) * 240.0;
+            let w = 2.0 * std::f64::consts::PI * f / 24_000.0;
+            let mut re = 0.0_f64;
+            let mut im = 0.0_f64;
+            for (i, &s) in samples.iter().enumerate() {
+                let ang = w * (i as f64);
+                re += (s as f64) * ang.cos();
+                im -= (s as f64) * ang.sin();
+            }
+            total += (re * re + im * im) / ((n * n) as f64);
+        }
+        total as f32
+    };
+    let base_air = interharmonic_power(&base[1920..4320]);
+    let breathy_air = interharmonic_power(&breathy[1920..4320]);
+    assert!(
+        breathy_air > 2.5 * base_air,
+        "expected breathiness to raise high-band inter-harmonic noise: base={base_air}, breathy={breathy_air}"
+    );
+
+    // Tract warp shifts spectral balance upward.
+    let base_hi = band_power(&base[1920..4320], 24_000.0, 1800.0, 5000.0);
+    let warped_hi = band_power(&warped[1920..4320], 24_000.0, 1800.0, 5000.0);
+    assert!(
+        (warped_hi - base_hi).abs() / base_hi.max(1e-12) > 0.20,
+        "expected tract_warp to measurably shift spectrum: base={base_hi}, warped={warped_hi}"
+    );
+}
+
+#[test]
+fn no_subblock_click_discontinuities_across_syllable_transitions() {
+    let model = Arc::new(VoiceModel::from_json_str(STARTER_MODEL_JSON).expect("starter model"));
+    let mut params = ProsodyParams::from_speaker(&model.speaker);
+    params.clarity = 0.65;
+
+    let phrases = [
+        &["o", "l", "a", "SIL", "p", "e", "rr", "o", "SIL"][..],
+        &["h", "@", "l", "oU", "SIL", "w", "3", "l", "d", "SIL"][..],
+        &["k", "o", "N\\", "n", "i", "tS", "i", "w", "a", "SIL"][..],
+    ];
+
+    for phrase in phrases {
+        let events: Vec<PhoneEvent> = phrase
+            .iter()
+            .map(|&sym| {
+                let phone = PhoneId::from_symbol(sym).expect("phone");
+                PhoneEvent {
+                    phone,
+                    duration_ms: model.base_duration_ms(phone),
+                    f0_hz: 245.0,
+                    gain_scale: 1.0,
+                }
+            })
+            .collect();
+
+        let mut stream =
+            UtteranceStream::new(Arc::clone(&model), events, params.clone()).expect("stream");
+        let mut pcm = Vec::new();
+        let mut frame = [0.0_f32; 480];
+        while !stream.is_finished() {
+            let n = stream.render_frame(&mut frame);
+            pcm.extend_from_slice(&frame[..n]);
+        }
+
+        // Compare max |dx| right on 2.5 ms sub-block edges (i % 60 == 0) against interior samples.
+        let mut max_edge_dx = 0.0_f32;
+        let mut max_interior_dx = 0.0_f32;
+        for i in 1..pcm.len() {
+            let dx = (pcm[i] - pcm[i - 1]).abs();
+            if i % 60 == 0 {
+                max_edge_dx = max_edge_dx.max(dx);
+            } else {
+                max_interior_dx = max_interior_dx.max(dx);
+            }
+        }
+        assert!(
+            max_edge_dx <= max_interior_dx * 1.35 + 0.02,
+            "sub-block edge click detected on {:?}: edge_dx={max_edge_dx:.4}, interior_dx={max_interior_dx:.4}",
+            phrase
+        );
+    }
+}
+
+#[test]
+fn emotion_preset_merge_order_speaker_then_preset_then_override() {
+    let model = VoiceModel::from_json_str(STARTER_MODEL_JSON).expect("starter model");
+
+    // 1. Default ("neutral") inherits speaker defaults.
+    let neutral = ProsodyParams::resolve(&model, None, &ProsodyOverrides::default())
+        .expect("neutral resolve");
+    assert!((neutral.pitch_quantize - model.speaker.default_pitch_quantize).abs() < 1e-6);
+    assert!((neutral.metallic_resonance - model.speaker.default_metallic_resonance).abs() < 1e-6);
+
+    // 2. Named preset ("robotic") overrides speaker defaults.
+    let robotic = ProsodyParams::resolve(&model, Some("robotic"), &ProsodyOverrides::default())
+        .expect("robotic resolve");
+    assert!((robotic.pitch_quantize - 0.95).abs() < 1e-6);
+    assert!((robotic.metallic_resonance - 0.95).abs() < 1e-6);
+    assert!((robotic.jitter - 0.0).abs() < 1e-6);
+    // Unspecified preset fields still fall back to speaker defaults.
+    assert!((robotic.speed - 1.0).abs() < 1e-6);
+
+    // 3. Request overrides win over preset values and are sanitized/clamped.
+    let req = ProsodyOverrides {
+        metallic_resonance: Some(0.42),
+        pitch_shift_semitones: Some(99.0), // clamps to +12.0
+        ..Default::default()
+    };
+    let merged = ProsodyParams::resolve(&model, Some("robotic"), &req).expect("merged resolve");
+    assert!((merged.pitch_quantize - 0.95).abs() < 1e-6);
+    assert!((merged.metallic_resonance - 0.42).abs() < 1e-6);
+    assert!((merged.pitch_shift_semitones - 12.0).abs() < 1e-6);
+
+    // 4. Unknown preset returns typed EngineError::InvalidParam without panicking.
+    assert!(matches!(
+        ProsodyParams::resolve(&model, Some("nonexistent"), &ProsodyOverrides::default()),
+        Err(EngineError::InvalidParam(_))
+    ));
+}
+
+#[test]
+fn pitch_quantizer_locks_to_12tet_with_hysteresis_and_slew() {
+    let mut pq = PitchQuantizer::new();
+
+    // Feed 257.0 Hz (slightly flat of C4 = 261.6256 Hz) with full quantization.
+    let mut f0_out = 257.0_f32;
+    for _ in 0..40 {
+        f0_out = pq.process(257.0, 1.0);
+    }
+    let c4_hz = 440.0 * 2.0_f32.powf(-9.0 / 12.0); // 261.6256 Hz
+    assert!(
+        (f0_out - c4_hz).abs() < 0.5,
+        "expected quantizer to lock to C4 ({c4_hz:.2} Hz), got {f0_out:.2} Hz"
+    );
+
+    // Dither +/- 0.04 semitones around the exact midpoint between B3 (-10) and C4 (-9):
+    // hysteresis (+/- 0.08 semitone deadband) must prevent rapid back-and-forth chatter.
+    let mut pq_hyst = PitchQuantizer::new();
+    let mid_semi = -9.5_f32;
+    let init_f0 = 440.0 * 2.0_f32.powf(-9.4 / 12.0); // locks to -9 (C4)
+    for _ in 0..20 {
+        pq_hyst.process(init_f0, 1.0);
+    }
+    let mut min_f = f32::INFINITY;
+    let mut max_f = f32::NEG_INFINITY;
+    for i in 0..20 {
+        let offset = if i % 2 == 0 { 0.04 } else { -0.04 };
+        let f_in = 440.0 * 2.0_f32.powf((mid_semi + offset) / 12.0);
+        let f = pq_hyst.process(f_in, 1.0);
+        min_f = min_f.min(f);
+        max_f = max_f.max(f);
+    }
+    assert!(
+        (max_f - min_f) < 1.0,
+        "pitch quantizer chattered across midpoint: min={min_f:.2}, max={max_f:.2}"
+    );
+}
+
+#[test]
+fn metallic_stage_colors_voiced_vowels_and_leaves_unvoiced_s_clean() {
+    let model = Arc::new(VoiceModel::from_json_str(STARTER_MODEL_JSON).expect("starter model"));
+
+    let render = |sym: &str, metallic: f32| -> Vec<f32> {
+        let mut params = ProsodyParams::from_speaker(&model.speaker);
+        params.jitter = 0.0;
+        params.shimmer = 0.0;
+        params.breathiness = 0.0;
+        params.metallic_resonance = metallic;
+        let events = vec![PhoneEvent {
+            phone: PhoneId::from_symbol(sym).expect("phone"),
+            duration_ms: 200.0,
+            f0_hz: 245.0,
+            gain_scale: 1.0,
+        }];
+        let mut stream = UtteranceStream::new(Arc::clone(&model), events, params).expect("stream");
+        let mut pcm = Vec::new();
+        let mut frame = [0.0_f32; 480];
+        while !stream.is_finished() {
+            let n = stream.render_frame(&mut frame);
+            pcm.extend_from_slice(&frame[..n]);
+        }
+        assert!(pcm.iter().all(|s| s.is_finite() && s.abs() <= 1.0));
+        pcm
+    };
+
+    // Voiced vowel /a/ shows genuine spectral coloration (not just phase shift) under metallic=0.90:
+    // upper-mid brightness (1.5..4 kHz vs 0.2..1 kHz) rises and odd/even harmonic ratio shifts.
+    let a_dry = render("a", 0.0);
+    let a_metal = render("a", 0.90);
+    let dry_bright = band_power(&a_dry[1920..4320], 24_000.0, 1400.0, 4000.0)
+        / band_power(&a_dry[1920..4320], 24_000.0, 200.0, 1000.0).max(1e-12);
+    let metal_bright = band_power(&a_metal[1920..4320], 24_000.0, 1400.0, 4000.0)
+        / band_power(&a_metal[1920..4320], 24_000.0, 200.0, 1000.0).max(1e-12);
+    assert!(
+        metal_bright > 1.8 * dry_bright,
+        "expected metallic=0.90 to clearly brighten/color /a/ spectrum: dry={dry_bright:.4}, metal={metal_bright:.4}"
+    );
+
+    // Unvoiced sibilant /s/ must stay completely untouched by comb/chassis (voiced_gate == 0).
+    let s_dry = render("s", 0.0);
+    let s_metal = render("s", 0.90);
+    let s_diff: f32 = s_dry[1920..4320]
+        .iter()
+        .zip(&s_metal[1920..4320])
+        .map(|(x, y)| (x - y).abs())
+        .sum::<f32>()
+        / 2400.0;
+    assert!(
+        s_diff < 1e-4,
+        "expected consonant-safe /s/ untouched by metallic stage, got diff={s_diff}"
+    );
+
+    // Standalone MetallicStage passivity check: peak never blows up on loud impulses.
+    let mut stage = MetallicStage::new(24_000, [1650.0, 3150.0], [240.0, 360.0]);
+    for n in 0..2400 {
+        let x = if n % 96 == 0 { 0.9 } else { 0.0 };
+        let y = stage.process(x, 250.0, 0.78, 1.0, 0.35, 1.0, 1.0);
+        assert!(y.is_finite() && y.abs() < 3.0, "MetallicStage unstable at {n}: {y}");
+    }
+}
+
+#[test]
+fn vibrato_jitter_shimmer_are_audible_and_deterministic() {
+    let model = Arc::new(VoiceModel::from_json_str(STARTER_MODEL_JSON).expect("starter model"));
+
+    let render = |mutator: fn(&mut ProsodyParams)| -> Vec<f32> {
+        let mut params = ProsodyParams::from_speaker(&model.speaker);
+        params.jitter = 0.0;
+        params.shimmer = 0.0;
+        params.vibrato_depth = 0.0;
+        params.pitch_quantize = 0.0;
+        mutator(&mut params);
+        let events = vec![PhoneEvent {
+            phone: PhoneId::from_symbol("a").expect("a"),
+            duration_ms: 400.0,
+            f0_hz: 245.0,
+            gain_scale: 1.0,
+        }];
+        let mut stream = UtteranceStream::new(Arc::clone(&model), events, params).expect("stream");
+        let mut pcm = Vec::new();
+        let mut frame = [0.0_f32; 480];
+        while !stream.is_finished() {
+            let n = stream.render_frame(&mut frame);
+            pcm.extend_from_slice(&frame[..n]);
+        }
+        assert!(pcm.iter().all(|s| s.is_finite() && s.abs() <= 1.0));
+        pcm
+    };
+
+    let dry = render(|_| {});
+    let vib1 = render(|p| {
+        p.vibrato_depth = 0.85;
+        p.vibrato_rate_hz = 5.5;
+    });
+    let vib2 = render(|p| {
+        p.vibrato_depth = 0.85;
+        p.vibrato_rate_hz = 5.5;
+    });
+    let jit = render(|p| {
+        p.jitter = 0.8;
+        p.shimmer = 0.8;
+    });
+
+    // Strict determinism across identical renders.
+    assert_eq!(vib1, vib2, "renders with identical params must be bit-identical");
+
+    let mean_diff = |a: &[f32], b: &[f32]| -> f32 {
+        a.iter().zip(b).map(|(x, y)| (x - y).abs()).sum::<f32>() / (a.len() as f32)
+    };
+    assert!(
+        mean_diff(&dry[2400..], &vib1[2400..]) > 0.02,
+        "expected vibrato to measurably modulate sustained vowel"
+    );
+    assert!(
+        mean_diff(&dry[2400..], &jit[2400..]) > 0.01,
+        "expected jitter/shimmer to measurably modulate sustained vowel"
+    );
+}

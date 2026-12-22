@@ -16,17 +16,17 @@
     "glottal_open_quotient": 0.55,
     "spectral_tilt": -0.35,
     "metallic_source_mix": 0.45,
-    "metallic_comb_gain": 0.28,
+    "metallic_comb_gain": 0.58,
     "metallic_comb_detune": 1.0,
     "chassis_freqs_hz": [1650.0, 3150.0],
-    "chassis_bw_hz": [240.0, 360.0],
-    "chassis_mix": 0.18,
+    "chassis_bw_hz": [140.0, 220.0],
+    "chassis_mix": 0.26,
     "default_pitch_quantize": 0.35,
     "default_jitter": 0.08,
     "default_shimmer": 0.08,
-    "default_breathiness": 0.12,
+    "default_breathiness": 0.08,
     "default_clarity": 0.65,
-    "default_metallic_resonance": 0.55
+    "default_metallic_resonance": 0.45
   },
   "phones": {
     "SIL": {
@@ -47,15 +47,75 @@
     "a": {
       "observed": false,
       "lsp_steady": [
-        0.1750, 0.2350, 0.3200, 0.4400, 0.5800, 0.7100,
-        0.8400, 0.9600, 1.1000, 1.2300, 1.3700, 1.5000,
-        1.6400, 1.7700, 1.9000, 2.0200, 2.1500, 2.2700,
-        2.3900, 2.5200, 2.6400, 2.7700, 2.8950, 3.0200
+        0.1574, 0.2067, 0.2297, 0.3214, 0.3488, 0.4003,
+        0.5542, 0.6989, 0.7453, 0.7870, 0.9182, 1.0061,
+        1.0408, 1.1428, 1.3118, 1.4911, 1.6728, 1.8555,
+        2.0387, 2.2222, 2.4059, 2.5898, 2.7737, 2.9576
       ],
       "lsp_glide": null,
-      "aperiodicity": [0.02, 0.03, 0.08, 0.22, 0.40],
+      "aperiodicity": [0.001, 0.004, 0.02, 0.08, 0.22],
       "gain_db": 0.0,
-      "base_duration_ms": 125.0,
+      "base_duration_ms": 110.0,
+      "burst_duration_ms": 0.0,
+      "flags": ["voiced"]
+    },
+    "i": {
+      "observed": false,
+      "lsp_steady": [
+        0.0753, 0.0906, 0.1932, 0.3660, 0.5369, 0.6494,
+        0.6744, 0.7407, 0.8416, 0.8728, 0.9418, 1.0451,
+        1.0832, 1.1574, 1.3161, 1.4932, 1.6741, 1.8563,
+        2.0393, 2.2227, 2.4062, 2.5900, 2.7738, 2.9577
+      ],
+      "lsp_glide": null,
+      "aperiodicity": [0.001, 0.004, 0.02, 0.08, 0.22],
+      "gain_db": 0.0,
+      "base_duration_ms": 108.0,
+      "burst_duration_ms": 0.0,
+      "flags": ["voiced"]
+    },
+    "u": {
+      "observed": false,
+      "lsp_steady": [
+        0.0837, 0.0995, 0.1784, 0.2362, 0.2600, 0.3799,
+        0.5442, 0.6493, 0.6783, 0.7587, 0.9012, 0.9635,
+        1.0049, 1.1355, 1.3096, 1.4899, 1.6721, 1.8550,
+        2.0384, 2.2220, 2.4058, 2.5896, 2.7736, 2.9576
+      ],
+      "lsp_glide": null,
+      "aperiodicity": [0.001, 0.004, 0.02, 0.08, 0.22],
+      "gain_db": -0.5,
+      "base_duration_ms": 108.0,
+      "burst_duration_ms": 0.0,
+      "flags": ["voiced"]
+    },
+    "e": {
+      "observed": false,
+      "lsp_steady": [
+        0.1164, 0.1354, 0.1996, 0.3642, 0.5158, 0.5611,
+        0.5933, 0.7118, 0.7681, 0.8034, 0.9208, 1.0062,
+        1.0417, 1.1443, 1.3127, 1.4917, 1.6732, 1.8558,
+        2.0389, 2.2224, 2.4061, 2.5899, 2.7737, 2.9576
+      ],
+      "lsp_glide": null,
+      "aperiodicity": [0.001, 0.004, 0.02, 0.08, 0.22],
+      "gain_db": 0.0,
+      "base_duration_ms": 108.0,
+      "burst_duration_ms": 0.0,
+      "flags": ["voiced"]
+    },
+    "o": {
+      "observed": false,
+      "lsp_steady": [
+        0.1171, 0.1371, 0.1873, 0.2458, 0.2684, 0.3820,
+        0.5475, 0.6682, 0.7002, 0.7654, 0.9063, 0.9744,
+        1.0132, 1.1371, 1.3102, 1.4902, 1.6723, 1.8551,
+        2.0385, 2.2221, 2.4058, 2.5897, 2.7736, 2.9576
+      ],
+      "lsp_glide": null,
+      "aperiodicity": [0.001, 0.004, 0.02, 0.08, 0.22],
+      "gain_db": 0.0,
+      "base_duration_ms": 108.0,
       "burst_duration_ms": 0.0,
       "flags": ["voiced"]
     }
@@ -76,15 +136,21 @@
   "emotion_presets": {
     "neutral": {},
     "robotic": {
-      "pitch_quantize": 0.90,
-      "metallic_resonance": 0.85,
-      "jitter": 0.02,
-      "shimmer": 0.02
+      "pitch_quantize": 0.95,
+      "metallic_resonance": 0.95,
+      "clarity": 0.90,
+      "breathiness": 0.0,
+      "jitter": 0.0,
+      "shimmer": 0.0,
+      "tract_warp": 0.06
     },
     "soft": {
-      "breathiness": 0.40,
-      "metallic_resonance": 0.20,
-      "clarity": 0.45
+      "breathiness": 0.30,
+      "metallic_resonance": 0.05,
+      "clarity": 0.30,
+      "jitter": 0.12,
+      "shimmer": 0.12,
+      "tract_warp": -0.05
     }
   }
 }

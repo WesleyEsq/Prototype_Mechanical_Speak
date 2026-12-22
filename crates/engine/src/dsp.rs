@@ -1,12 +1,19 @@
 //! DSP primitives for LSP/LPC source-filter synthesis (`REQ-02`, `NFR-05`).
 //!
-//! Full synthesis kernels (5-band excitation, LSP->LPC conversion, postfilter,
-//! and consonant-safe metallic stage) are added iteratively under TDD.
+//! All per-sample and per-sub-block routines are allocation-free and enforce
+//! strict stability invariants so filters never produce `NaN`/`Inf` blowups.
 
-use std::f32::consts::PI;
+use std::f32::consts::{PI, SQRT_2};
+
+use crate::model::{APERIODICITY_BANDS, MAX_LSP_ORDER};
 
 /// Minimum allowed separation between adjacent LSP angles (radians) for pole stability.
 pub const MIN_LSP_GAP_RAD: f32 = 0.004;
+
+/// Maximum magnitude allowed for PARCOR reflection coefficients `|k_i|`.
+/// High enough to preserve exact `f64` step-down on low-frequency pole clusters
+/// after bandwidth expansion, while keeping every lattice stage strictly passive.
+pub const MAX_PARCOR_ABS: f32 = 0.9999;
 
 /// Flush tiny subnormal values to zero to prevent ARM/x86 denormal slowdowns.
 #[inline]
@@ -16,6 +23,16 @@ pub fn flush_subnormal(value: f32) -> f32 {
     } else {
         value
     }
+}
+
+/// Smooth asymptotic soft limiter bounding output strictly inside `[-1.0, 1.0]`
+/// without hard-clipping corners on high-crest voiced impulses.
+#[inline]
+pub fn soft_limit(y: f32) -> f32 {
+    if !y.is_finite() {
+        return 0.0;
+    }
+    y.tanh().clamp(-1.0, 1.0)
 }
 
 /// In-place, zero-allocation LSP stability clamp (`NFR-05`).
@@ -57,5 +74,991 @@ pub fn enforce_lsp_stability(angles: &mut [f32]) {
                 angles[i] = upper;
             }
         }
+    }
+}
+
+/// Bilinear all-pass frequency warp applied to LSP angles (`REQ-03`).
+///
+/// Positive `alpha` shifts frequencies upward (smaller vocal tract); negative
+/// `alpha` shifts downward (larger vocal tract). Clamped to `[-0.35, 0.35]`.
+pub fn warp_lsp(src: &[f32], alpha: f32, dst: &mut [f32]) {
+    let n = src.len().min(dst.len());
+    let a = if alpha.is_finite() {
+        alpha.clamp(-0.35, 0.35)
+    } else {
+        0.0
+    };
+    if a == 0.0 {
+        dst[..n].copy_from_slice(&src[..n]);
+        enforce_lsp_stability(&mut dst[..n]);
+        return;
+    }
+
+    for i in 0..n {
+        let w = src[i];
+        if w.is_finite() {
+            let num = a * w.sin();
+            let den = 1.0 - a * w.cos();
+            dst[i] = w + 2.0 * num.atan2(den);
+        } else {
+            dst[i] = f32::NAN;
+        }
+    }
+    enforce_lsp_stability(&mut dst[..n]);
+}
+
+/// Convert even-order LSP angles directly to PARCOR reflection coefficients in `f64`,
+/// avoiding intermediate `f32` LPC quantization loss on tightly clustered angles.
+///
+/// Returns the white-noise RMS gain factor `g_norm = sqrt(prod(1 - k_i^2))`.
+pub fn lsp_to_parcor(lsp: &[f32], k_out: &mut [f32]) -> f32 {
+    let mut a_unused = [0.0_f32; MAX_LSP_ORDER];
+    lsp_to_lpc_and_parcor(lsp, &mut a_unused, k_out)
+}
+
+/// Convert even-order LSP angles in `f64` into both bandwidth-expanded direct-form
+/// LPC coefficients `a_out[0..M]` (for postfilter shaping) and PARCOR reflection
+/// coefficients `k_out[0..M]` (for normalized lattice synthesis).
+pub fn lsp_to_lpc_and_parcor(lsp: &[f32], a_out: &mut [f32], k_out: &mut [f32]) -> f32 {
+    let m = lsp
+        .len()
+        .min(a_out.len())
+        .min(k_out.len())
+        .min(MAX_LSP_ORDER);
+    if m == 0 || m % 2 != 0 {
+        a_out.fill(0.0);
+        k_out.fill(0.0);
+        return 1.0;
+    }
+    let mut a_f64 = [0.0_f64; MAX_LSP_ORDER];
+    lsp_to_lpc_f64(&lsp[..m], &mut a_f64[..m]);
+    // Gentle bandwidth expansion (gamma = 0.992, matching Stage 3 fitter) guarantees
+    // every pole sits inside |p| <= 0.992 even on extreme near-colliding LSP clusters.
+    let mut gamma = 0.992_f64;
+    for (k, coeff) in a_f64[..m].iter_mut().enumerate() {
+        *coeff *= gamma;
+        a_out[k] = *coeff as f32;
+        gamma *= 0.992;
+    }
+    lpc_f64_to_parcor(&a_f64[..m], &mut k_out[..m])
+}
+
+/// Build an even-order LSP vector for any `(sample_rate, order)` from defining
+/// `(freq_hz, bw_hz)` conjugate pole pairs (`a[2*pairs..order] = 0`, exact transfer
+/// function with well-separated LSP roots across `(0, pi)`).
+pub fn poles_to_lsp(poles_hz_bw: &[(f32, f32)], sample_rate: u32, order: usize, lsp_out: &mut [f32]) {
+    let m = order.min(lsp_out.len()).min(MAX_LSP_ORDER);
+    if m == 0 || m % 2 != 0 {
+        return;
+    }
+    let fs = (sample_rate.max(8_000)) as f64;
+    let nyq = 0.5 * fs;
+    let max_pairs = m / 2;
+
+    let mut poly = [0.0_f64; MAX_LSP_ORDER + 1];
+    poly[0] = 1.0;
+    let mut deg = 0usize;
+
+    let used_defined = poles_hz_bw.len().min(max_pairs);
+    for &(f_hz, bw_hz) in &poles_hz_bw[..used_defined] {
+        let f = (f_hz as f64).clamp(60.0, nyq * 0.96);
+        let bw = (bw_hz as f64).clamp(40.0, nyq * 0.4);
+        mul_pole_pair(&mut poly, &mut deg, f, bw, fs);
+    }
+
+    let mut a_f32 = [0.0_f32; MAX_LSP_ORDER];
+    for k in 0..m {
+        a_f32[k] = poly[k + 1] as f32;
+    }
+    if !lpc_to_lsp(&a_f32[..m], &mut lsp_out[..m]) {
+        let step = PI / ((m + 1) as f32);
+        for (i, w) in lsp_out[..m].iter_mut().enumerate() {
+            *w = step * ((i + 1) as f32);
+        }
+    }
+    enforce_lsp_stability(&mut lsp_out[..m]);
+}
+
+fn mul_pole_pair(poly: &mut [f64; MAX_LSP_ORDER + 1], deg: &mut usize, f_hz: f64, bw_hz: f64, fs: f64) {
+    let r = (-std::f64::consts::PI * bw_hz / fs).exp().clamp(0.1, 0.992);
+    let w = 2.0 * std::f64::consts::PI * f_hz / fs;
+    let c1 = -2.0 * r * w.cos();
+    let c2 = r * r;
+
+    let cur_deg = *deg;
+    for i in (0..=cur_deg).rev() {
+        let v = poly[i];
+        poly[i + 2] += v * c2;
+        poly[i + 1] += v * c1;
+    }
+    *deg = cur_deg + 2;
+}
+
+fn lsp_to_lpc_f64(lsp: &[f32], a_out: &mut [f64]) {
+    let m = lsp.len();
+    let half = m / 2;
+
+    // Expand P'(z) from even-indexed LSPs and Q'(z) from odd-indexed LSPs in f64.
+    let mut p = [0.0_f64; MAX_LSP_ORDER + 2];
+    let mut q = [0.0_f64; MAX_LSP_ORDER + 2];
+    p[0] = 1.0;
+    q[0] = 1.0;
+
+    for k in 0..half {
+        let cp = -2.0 * (lsp[2 * k] as f64).cos();
+        let cq = -2.0 * (lsp[2 * k + 1] as f64).cos();
+        let deg = 2 * (k + 1);
+        for j in (2..=deg).rev() {
+            p[j] += cp * p[j - 1] + p[j - 2];
+            q[j] += cq * q[j - 1] + q[j - 2];
+        }
+        p[1] += cp * p[0];
+        q[1] += cq * q[0];
+    }
+
+    // Multiply P'(z) by (1 + z^-1) and Q'(z) by (1 - z^-1), then A(z) = 0.5 * (P(z) + Q(z)).
+    for j in (1..=m + 1).rev() {
+        p[j] += p[j - 1];
+        q[j] -= q[j - 1];
+    }
+    for k in 0..m {
+        a_out[k] = 0.5 * (p[k + 1] + q[k + 1]);
+    }
+}
+
+/// Convert even-order LSP angles `w[0..M]` into direct-form LPC coefficients `a[0..M]`
+/// where `A(z) = 1 + a[0] z^-1 + ... + a[M-1] z^-M`. Zero heap allocations.
+pub fn lsp_to_lpc(lsp: &[f32], a_out: &mut [f32]) {
+    let m = lsp.len().min(a_out.len()).min(MAX_LSP_ORDER);
+    if m == 0 || m % 2 != 0 {
+        a_out.fill(0.0);
+        return;
+    }
+    let mut a_f64 = [0.0_f64; MAX_LSP_ORDER];
+    lsp_to_lpc_f64(&lsp[..m], &mut a_f64[..m]);
+    for k in 0..m {
+        a_out[k] = a_f64[k] as f32;
+    }
+}
+
+/// Convert direct-form even-order LPC coefficients `a[0..M]` (`A(z) = 1 + sum a[k] z^{-(k+1)}`)
+/// into strictly ascending LSP angles `lsp_out[0..M]` in `(0, pi)`.
+///
+/// Returns `true` if all `M` roots were found cleanly (filter is minimum-phase/stable).
+pub fn lpc_to_lsp(a: &[f32], lsp_out: &mut [f32]) -> bool {
+    let m = a.len().min(lsp_out.len()).min(MAX_LSP_ORDER);
+    if m == 0 || m % 2 != 0 {
+        return false;
+    }
+    let half = m / 2;
+
+    // Build symmetric reduced polynomials p'[0..=half] and q'[0..=half].
+    let mut p = [0.0_f64; MAX_LSP_ORDER / 2 + 1];
+    let mut q = [0.0_f64; MAX_LSP_ORDER / 2 + 1];
+    p[0] = 1.0;
+    q[0] = 1.0;
+    for k in 1..=half {
+        let a_k = a[k - 1] as f64;
+        let a_rev = a[m - k] as f64;
+        p[k] = (a_k + a_rev) - p[k - 1];
+        q[k] = (a_k - a_rev) + q[k - 1];
+    }
+
+    let mut roots_p = [0.0_f64; MAX_LSP_ORDER / 2];
+    let mut roots_q = [0.0_f64; MAX_LSP_ORDER / 2];
+    let found_p = find_chebyshev_roots(&p[..=half], half, &mut roots_p);
+    let found_q = find_chebyshev_roots(&q[..=half], half, &mut roots_q);
+
+    if found_p != half || found_q != half {
+        return false;
+    }
+
+    for k in 0..half {
+        lsp_out[2 * k] = roots_p[k] as f32;
+        lsp_out[2 * k + 1] = roots_q[k] as f32;
+    }
+    lsp_out[..m].sort_unstable_by(f32::total_cmp);
+    true
+}
+
+fn eval_chebyshev_poly(c: &[f64], x: f64) -> f64 {
+    let half = c.len() - 1;
+    let mut b1 = 0.0_f64;
+    let mut b2 = 0.0_f64;
+    for m in (1..=half).rev() {
+        let b0 = 2.0 * x * b1 - b2 + 2.0 * c[half - m];
+        b2 = b1;
+        b1 = b0;
+    }
+    x * b1 - b2 + c[half]
+}
+
+fn find_chebyshev_roots(c: &[f64], expected: usize, out: &mut [f64]) -> usize {
+    const GRID: usize = 512;
+    let mut found = 0usize;
+    let w_start = 1e-6_f64;
+    let w_end = std::f64::consts::PI - 1e-6_f64;
+    let step = (w_end - w_start) / (GRID as f64);
+
+    let mut w_prev = w_start;
+    let mut f_prev = eval_chebyshev_poly(c, w_prev.cos());
+
+    for i in 1..=GRID {
+        let w_curr = w_start + step * (i as f64);
+        let f_curr = eval_chebyshev_poly(c, w_curr.cos());
+
+        if f_prev == 0.0 || (f_prev > 0.0) != (f_curr > 0.0) {
+            let mut lo = w_prev;
+            let mut hi = w_curr;
+            let mut f_lo = f_prev;
+            for _ in 0..36 {
+                let mid = 0.5 * (lo + hi);
+                let f_mid = eval_chebyshev_poly(c, mid.cos());
+                if f_mid == 0.0 {
+                    lo = mid;
+                    hi = mid;
+                    break;
+                }
+                if (f_lo > 0.0) != (f_mid > 0.0) {
+                    hi = mid;
+                } else {
+                    lo = mid;
+                    f_lo = f_mid;
+                }
+            }
+            if found < expected {
+                out[found] = 0.5 * (lo + hi);
+                found += 1;
+            }
+        }
+        w_prev = w_curr;
+        f_prev = f_curr;
+    }
+    found
+}
+
+/// Backward Levinson step-down from direct-form LPC `a[0..M]` to PARCOR reflection
+/// coefficients `k_out[0..M]`.
+///
+/// Clamps `|k_i| <= MAX_PARCOR_ABS` and returns the white-noise RMS normalization
+/// gain `g_norm = sqrt(prod(1 - k_i^2))` for `1 / A(z)`.
+pub fn lpc_to_parcor(a: &[f32], k_out: &mut [f32]) -> f32 {
+    let m = a.len().min(k_out.len()).min(MAX_LSP_ORDER);
+    if m == 0 {
+        return 1.0;
+    }
+    let mut a_f64 = [0.0_f64; MAX_LSP_ORDER];
+    for i in 0..m {
+        a_f64[i] = if a[i].is_finite() { a[i] as f64 } else { 0.0 };
+    }
+    lpc_f64_to_parcor(&a_f64[..m], &mut k_out[..m])
+}
+
+fn lpc_f64_to_parcor(a: &[f64], k_out: &mut [f32]) -> f32 {
+    let m = a.len();
+    let mut cur = [0.0_f64; MAX_LSP_ORDER];
+    let mut prev = [0.0_f64; MAX_LSP_ORDER];
+    cur[..m].copy_from_slice(a);
+
+    let mut gain_sq = 1.0_f64;
+    let max_k = MAX_PARCOR_ABS as f64;
+
+    for order in (1..=m).rev() {
+        let km = cur[order - 1].clamp(-max_k, max_k);
+        k_out[order - 1] = km as f32;
+        let denom = (1.0 - km * km).max(1e-6);
+        gain_sq *= denom;
+
+        if order > 1 {
+            for i in 0..(order - 1) {
+                prev[i] = (cur[i] - km * cur[order - 2 - i]) / denom;
+            }
+            cur[..(order - 1)].copy_from_slice(&prev[..(order - 1)]);
+        }
+    }
+
+    gain_sq.clamp(1e-8, 1.0).sqrt() as f32
+}
+
+/// Power-normalized (Gray-Markel) all-pole vocal-tract lattice filter `g_norm / A(z)`.
+///
+/// Each stage applies an orthogonal Givens rotation (`c_m^2 + k_m^2 = 1`), guaranteeing:
+/// 1. Exact unit white-noise RMS normalization (`g_norm = sqrt(prod(1 - k_m^2))` built in).
+/// 2. Passive time-varying BIBO stability even across rapid `k` transitions (`|k_m| < 1`).
+#[derive(Debug, Clone)]
+pub struct LatticeFilter {
+    order: usize,
+    b: [f32; MAX_LSP_ORDER],
+}
+
+impl LatticeFilter {
+    pub fn new(order: usize) -> Self {
+        Self {
+            order: order.min(MAX_LSP_ORDER),
+            b: [0.0; MAX_LSP_ORDER],
+        }
+    }
+
+    pub fn reset(&mut self) {
+        self.b.fill(0.0);
+    }
+
+    #[inline]
+    pub fn process_sample(&mut self, x: f32, k: &[f32]) -> f32 {
+        let mut f = x;
+        for m in (0..self.order).rev() {
+            let km = k[m].clamp(-MAX_PARCOR_ABS, MAX_PARCOR_ABS);
+            let cm = (1.0 - km * km).max(0.0).sqrt();
+            let b_prev = self.b[m];
+            let f_next = cm * f - km * b_prev;
+            if m + 1 < self.order {
+                self.b[m + 1] = flush_subnormal(cm * b_prev + km * f);
+            }
+            f = f_next;
+        }
+        self.b[0] = flush_subnormal(f);
+        f
+    }
+}
+
+/// Deterministic `xorshift32` PRNG for reproducible noise excitation.
+#[derive(Debug, Clone, Copy)]
+pub struct Xorshift32 {
+    state: u32,
+}
+
+impl Xorshift32 {
+    pub const fn new(seed: u32) -> Self {
+        Self {
+            state: if seed == 0 { 0x6D2B_79F5 } else { seed },
+        }
+    }
+
+    #[inline]
+    pub fn next_u32(&mut self) -> u32 {
+        let mut x = self.state;
+        x ^= x << 13;
+        x ^= x >> 17;
+        x ^= x << 5;
+        self.state = x;
+        x
+    }
+
+    /// Uniform random float in `[0.0, 1.0)`.
+    #[inline]
+    pub fn next_f32_01(&mut self) -> f32 {
+        (self.next_u32() >> 8) as f32 * (1.0 / 16_777_216.0)
+    }
+
+    /// Zero-mean, unit-RMS white noise (`[-sqrt(3), +sqrt(3)]`).
+    #[inline]
+    pub fn next_unit_noise(&mut self) -> f32 {
+        (self.next_f32_01() * 2.0 - 1.0) * 1.732_050_8
+    }
+}
+
+/// Bandlimited, flat-PSD, `F0`-RMS-normalized periodic voiced excitation source.
+///
+/// Uses a differentiated PolyBLEP sawtooth (bandlimited bipolar impulse train)
+/// blended with a gentle glottal shaping pole so voiced energy stays balanced
+/// against white noise across the full `F0` range (`160–520 Hz`).
+#[derive(Debug, Clone)]
+pub struct VoicedSource {
+    phase: f32,
+    prev_saw: f32,
+    initialized: bool,
+    soft_lp: f32,
+    cycle_pitch_mult: f32,
+    cycle_amp_mult: f32,
+}
+
+impl VoicedSource {
+    pub fn new() -> Self {
+        Self {
+            phase: 0.0,
+            prev_saw: 0.0,
+            initialized: false,
+            soft_lp: 0.0,
+            cycle_pitch_mult: 1.0,
+            cycle_amp_mult: 1.0,
+        }
+    }
+
+    #[inline]
+    pub fn next_sample(&mut self, f0_hz: f32, sample_rate: f32, metallic_mix: f32) -> f32 {
+        let mut unused_rng = Xorshift32::new(1);
+        self.next_sample_modulated(f0_hz, sample_rate, metallic_mix, 0.0, 0.0, &mut unused_rng)
+    }
+
+    /// Generate one periodic sample with deterministic cycle-by-cycle jitter (`<= 1.5%`)
+    /// and shimmer (`<= 6%`) updated on each glottal phase wrap (`REQ-03`).
+    #[inline]
+    pub fn next_sample_modulated(
+        &mut self,
+        f0_hz: f32,
+        sample_rate: f32,
+        metallic_mix: f32,
+        jitter: f32,
+        shimmer: f32,
+        rng: &mut Xorshift32,
+    ) -> f32 {
+        let f0_eff = (f0_hz * self.cycle_pitch_mult).clamp(40.0, sample_rate * 0.45);
+        let dt = (f0_eff / sample_rate).clamp(1e-5, 0.45);
+
+        self.phase += dt;
+        if self.phase >= 1.0 {
+            self.phase -= 1.0;
+            let j = jitter.clamp(0.0, 1.0);
+            let s = shimmer.clamp(0.0, 1.0);
+            if j > 0.0 {
+                self.cycle_pitch_mult = 1.0 + 0.015 * j * (rng.next_f32_01() * 2.0 - 1.0);
+            } else {
+                self.cycle_pitch_mult = 1.0;
+            }
+            if s > 0.0 {
+                self.cycle_amp_mult = 1.0 + 0.06 * s * (rng.next_f32_01() * 2.0 - 1.0);
+            } else {
+                self.cycle_amp_mult = 1.0;
+            }
+        }
+
+        let saw = 2.0 * self.phase - 1.0 - polyblep(self.phase, dt);
+        if !self.initialized {
+            self.prev_saw = saw;
+            self.initialized = true;
+        }
+
+        // First difference of PolyBLEP saw is a flat-spectrum bandlimited impulse train;
+        // scaling by sqrt(fs / f0) maintains constant unit RMS across all F0 values.
+        let impulse = 0.5 * (saw - self.prev_saw) * (sample_rate / f0_eff).sqrt();
+        self.prev_saw = saw;
+
+        // Smooth glottal brightness control across the audible vocal spectrum:
+        // metallic_mix=0 -> warm round pulse (~750 Hz LP), metallic_mix=1 -> razor-crisp metallic edge.
+        // Mild gain trim keeps perceived loudness matched across soft/neutral/robotic presets.
+        let mix = metallic_mix.clamp(0.0, 1.0);
+        let alpha = (0.82 - 0.74 * mix).clamp(0.08, 0.82);
+        self.soft_lp = flush_subnormal(alpha * self.soft_lp + (1.0 - alpha) * impulse);
+        let lp_norm = self.soft_lp * ((1.0 + 0.30 * alpha) / (1.0 - 0.30 * alpha)).sqrt();
+
+        lp_norm * self.cycle_amp_mult
+    }
+}
+
+impl Default for VoicedSource {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+#[inline]
+fn polyblep(t: f32, dt: f32) -> f32 {
+    if t < dt {
+        let u = t / dt;
+        u + u - u * u - 1.0
+    } else if t > 1.0 - dt {
+        let u = (t - 1.0) / dt;
+        u * u + u + u + 1.0
+    } else {
+        0.0
+    }
+}
+
+/// First-order de-emphasis filter `1 / (1 - coeff * z^-1)` paired with analysis pre-emphasis.
+#[derive(Debug, Clone)]
+pub struct DeemphFilter {
+    coeff: f32,
+    norm: f32,
+    state: f32,
+}
+
+impl DeemphFilter {
+    pub fn new(coeff: f32) -> Self {
+        let c = if coeff.is_finite() {
+            coeff.clamp(0.0, 0.95)
+        } else {
+            0.0
+        };
+        Self {
+            coeff: c,
+            norm: (1.0 - c * c).sqrt(),
+            state: 0.0,
+        }
+    }
+
+    #[inline]
+    pub fn process(&mut self, x: f32) -> f32 {
+        let y = flush_subnormal(x * self.norm + self.coeff * self.state);
+        self.state = y;
+        y
+    }
+}
+
+/// `20 Hz` 1-pole DC blocker.
+#[derive(Debug, Clone)]
+pub struct DcBlocker {
+    r: f32,
+    x_prev: f32,
+    y_prev: f32,
+}
+
+impl DcBlocker {
+    pub fn new(sample_rate: u32) -> Self {
+        let fs = (sample_rate.max(8_000)) as f32;
+        let r = (-2.0 * PI * 20.0 / fs).exp();
+        Self {
+            r,
+            x_prev: 0.0,
+            y_prev: 0.0,
+        }
+    }
+
+    #[inline]
+    pub fn process(&mut self, x: f32) -> f32 {
+        let y = flush_subnormal(x - self.x_prev + self.r * self.y_prev);
+        self.x_prev = x;
+        self.y_prev = y;
+        y
+    }
+}
+
+/// Direct Form II Transposed 2nd-order IIR biquad (zero heap allocations).
+#[derive(Debug, Clone, Copy)]
+struct Biquad {
+    b0: f32,
+    b1: f32,
+    b2: f32,
+    a1: f32,
+    a2: f32,
+    z1: f32,
+    z2: f32,
+}
+
+impl Biquad {
+    fn butterworth_lp(fc_hz: f32, fs: f32) -> Self {
+        let k = (PI * fc_hz.clamp(20.0, fs * 0.45) / fs).tan();
+        let k2 = k * k;
+        let norm = 1.0 / (1.0 + SQRT_2 * k + k2);
+        Self {
+            b0: k2 * norm,
+            b1: 2.0 * k2 * norm,
+            b2: k2 * norm,
+            a1: 2.0 * (k2 - 1.0) * norm,
+            a2: (1.0 - SQRT_2 * k + k2) * norm,
+            z1: 0.0,
+            z2: 0.0,
+        }
+    }
+
+    fn butterworth_hp(fc_hz: f32, fs: f32) -> Self {
+        let k = (PI * fc_hz.clamp(20.0, fs * 0.45) / fs).tan();
+        let k2 = k * k;
+        let norm = 1.0 / (1.0 + SQRT_2 * k + k2);
+        Self {
+            b0: norm,
+            b1: -2.0 * norm,
+            b2: norm,
+            a1: 2.0 * (k2 - 1.0) * norm,
+            a2: (1.0 - SQRT_2 * k + k2) * norm,
+            z1: 0.0,
+            z2: 0.0,
+        }
+    }
+
+    /// Exact 2nd-order all-pass matching `LP4(z) + HP4(z)` of an LR4 split at `fc_hz`.
+    fn lr4_allpass(fc_hz: f32, fs: f32) -> Self {
+        let k = (PI * fc_hz.clamp(20.0, fs * 0.45) / fs).tan();
+        let k2 = k * k;
+        let norm = 1.0 / (1.0 + SQRT_2 * k + k2);
+        let a1 = 2.0 * (k2 - 1.0) * norm;
+        let a2 = (1.0 - SQRT_2 * k + k2) * norm;
+        Self {
+            b0: a2,
+            b1: a1,
+            b2: 1.0,
+            a1,
+            a2,
+            z1: 0.0,
+            z2: 0.0,
+        }
+    }
+
+    /// Constant-0 dB-peak band-pass biquad for parallel chassis resonance.
+    fn bandpass(fc_hz: f32, bw_hz: f32, fs: f32) -> Self {
+        let fc = fc_hz.clamp(80.0, fs * 0.45);
+        let bw = bw_hz.clamp(25.0, fs * 0.40);
+        let w0 = 2.0 * PI * fc / fs;
+        let q = (fc / bw).clamp(0.5, 25.0);
+        let alpha = w0.sin() / (2.0 * q);
+        let a0 = 1.0 + alpha;
+        Self {
+            b0: alpha / a0,
+            b1: 0.0,
+            b2: -alpha / a0,
+            a1: (-2.0 * w0.cos()) / a0,
+            a2: (1.0 - alpha) / a0,
+            z1: 0.0,
+            z2: 0.0,
+        }
+    }
+
+    #[inline]
+    fn process(&mut self, x: f32) -> f32 {
+        let y = self.b0 * x + self.z1;
+        self.z1 = flush_subnormal(self.b1 * x - self.a1 * y + self.z2);
+        self.z2 = flush_subnormal(self.b2 * x - self.a2 * y);
+        y
+    }
+}
+
+/// 4th-order Linkwitz-Riley (LR4) two-way crossover (`LP4 + HP4 = AP2`).
+#[derive(Debug, Clone, Copy)]
+struct Lr4Split {
+    lp1: Biquad,
+    lp2: Biquad,
+    hp1: Biquad,
+    hp2: Biquad,
+}
+
+impl Lr4Split {
+    fn new(fc_hz: f32, fs: f32) -> Self {
+        let lp = Biquad::butterworth_lp(fc_hz, fs);
+        let hp = Biquad::butterworth_hp(fc_hz, fs);
+        Self {
+            lp1: lp,
+            lp2: lp,
+            hp1: hp,
+            hp2: hp,
+        }
+    }
+
+    #[inline]
+    fn split(&mut self, x: f32) -> (f32, f32) {
+        let lo = self.lp2.process(self.lp1.process(x));
+        let hi = self.hp2.process(self.hp1.process(x));
+        (lo, hi)
+    }
+}
+
+/// Phase-aligned 5-band perceptual Bark/ERB LR4 crossover bank (`REQ-02`).
+///
+/// Band edges are anchored in Hz at `[1000, 2500, 4500, 7500] Hz` regardless of sample rate:
+/// Band 0..3 stay fixed and Band 4 extends to Nyquist (`12 kHz` @ `24 kHz`, `24 kHz` @ `48 kHz`).
+/// Summing all 5 output bands yields an exact all-pass (`|H(e^{jw})| == 1.0`) with zero notches.
+#[derive(Debug, Clone)]
+pub struct FiveBandBank {
+    split_2500: Lr4Split,
+    split_1000: Lr4Split,
+    split_4500: Lr4Split,
+    split_7500: Lr4Split,
+    ap_4500_low: Biquad,
+    ap_7500_low: Biquad,
+    ap_1000_high: Biquad,
+    ap_7500_b2: Biquad,
+}
+
+impl FiveBandBank {
+    pub fn new(sample_rate: u32) -> Self {
+        let fs = (sample_rate.max(16_000)) as f32;
+        Self {
+            split_2500: Lr4Split::new(2_500.0, fs),
+            split_1000: Lr4Split::new(1_000.0, fs),
+            split_4500: Lr4Split::new(4_500.0, fs),
+            split_7500: Lr4Split::new(7_500.0, fs),
+            ap_4500_low: Biquad::lr4_allpass(4_500.0, fs),
+            ap_7500_low: Biquad::lr4_allpass(7_500.0, fs),
+            ap_1000_high: Biquad::lr4_allpass(1_000.0, fs),
+            ap_7500_b2: Biquad::lr4_allpass(7_500.0, fs),
+        }
+    }
+
+    #[inline]
+    pub fn split(&mut self, x: f32) -> [f32; APERIODICITY_BANDS] {
+        let (low_half, high_half) = self.split_2500.split(x);
+
+        let low_aligned = self.ap_7500_low.process(self.ap_4500_low.process(low_half));
+        let (b0, b1) = self.split_1000.split(low_aligned);
+
+        let high_aligned = self.ap_1000_high.process(high_half);
+        let (b2_raw, top) = self.split_4500.split(high_aligned);
+        let b2 = self.ap_7500_b2.process(b2_raw);
+        let (b3, b4) = self.split_7500.split(top);
+
+        [b0, b1, b2, b3, b4]
+    }
+}
+
+/// Prepare sample-rate-scaled CELP adaptive postfilter coefficients (`A(z/gamma_n)`,
+/// PARCOR `k` for `1 / A(z/gamma_d)`, tilt `mu`, and `1 / g_den` to undo the normalized
+/// lattice's `g_den` factor so `H_pf(z) = A(z/gamma_n) / A(z/gamma_d)` stays near unity gain).
+pub fn prepare_postfilter(
+    a_lpc: &[f32],
+    k1: f32,
+    clarity: f32,
+    sample_rate: u32,
+    a_num_out: &mut [f32],
+    k_den_out: &mut [f32],
+) -> (f32, f32) {
+    let m = a_lpc
+        .len()
+        .min(a_num_out.len())
+        .min(k_den_out.len())
+        .min(MAX_LSP_ORDER);
+    let c = if clarity.is_finite() {
+        clarity.clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    if m == 0 || c <= 1e-4 {
+        a_num_out[..m].fill(0.0);
+        k_den_out[..m].fill(0.0);
+        return (0.0, 1.0);
+    }
+
+    // Perceptually invariant bandwidth expansion across 24 kHz and 48 kHz:
+    // denominator expands poles by ~180 Hz, numerator expands up to ~750 Hz as clarity -> 1.
+    let fs = (sample_rate.max(8_000)) as f32;
+    let gamma_d = (-PI * 180.0 / fs).exp();
+    let gamma_n_max = (-PI * 750.0 / fs).exp();
+    let gamma_n = gamma_d + c * (gamma_n_max - gamma_d);
+
+    let mut gn_pow = gamma_n;
+    let mut gd_pow = gamma_d;
+    let mut a_den = [0.0_f32; MAX_LSP_ORDER];
+
+    for i in 0..m {
+        a_num_out[i] = a_lpc[i] * gn_pow;
+        a_den[i] = a_lpc[i] * gd_pow;
+        gn_pow *= gamma_n;
+        gd_pow *= gamma_d;
+    }
+    let g_den = lpc_to_parcor(&a_den[..m], &mut k_den_out[..m]);
+    let inv_g_den = (1.0 / g_den.max(1e-4)).min(1_000.0);
+
+    // In our convention A_1(z) = 1 + k_1 z^-1: low-heavy vowels have k_1 < 0 -> mu > 0
+    // (brightens vowels), while high-heavy fricatives have k_1 > 0 -> mu <= 0 (not shrill).
+    let k1_safe = if k1.is_finite() { k1 } else { 0.0 };
+    let mu = (0.45 * c * (-k1_safe)).clamp(-0.25, 0.50);
+    (mu, inv_g_den)
+}
+
+/// Adaptive CELP-style spectral postfilter with adaptive tilt and smoothed RMS AGC.
+#[derive(Debug, Clone)]
+pub struct PostFilter {
+    order: usize,
+    fir_state: [f32; MAX_LSP_ORDER],
+    pole_lattice: LatticeFilter,
+    tilt_prev: f32,
+    p_in: f32,
+    p_out: f32,
+    agc_gain: f32,
+}
+
+impl PostFilter {
+    pub fn new(order: usize) -> Self {
+        let ord = order.min(MAX_LSP_ORDER);
+        Self {
+            order: ord,
+            fir_state: [0.0; MAX_LSP_ORDER],
+            pole_lattice: LatticeFilter::new(ord),
+            tilt_prev: 0.0,
+            p_in: 0.0,
+            p_out: 0.0,
+            agc_gain: 1.0,
+        }
+    }
+
+    #[inline]
+    pub fn process(
+        &mut self,
+        x: f32,
+        a_num: &[f32],
+        k_den: &[f32],
+        mu: f32,
+        inv_g_den: f32,
+        clarity: f32,
+    ) -> f32 {
+        if clarity <= 1e-4 {
+            // Keep FIR state tracking input cleanly if clarity is toggled off.
+            for i in (1..self.order).rev() {
+                self.fir_state[i] = self.fir_state[i - 1];
+            }
+            if self.order > 0 {
+                self.fir_state[0] = flush_subnormal(x);
+            }
+            self.tilt_prev = flush_subnormal(x);
+            return x;
+        }
+
+        // 1. Numerator FIR: y_fir = x + sum a_num[i] * x[n - 1 - i]
+        let mut y_fir = x;
+        for i in 0..self.order {
+            y_fir += a_num[i] * self.fir_state[i];
+        }
+        for i in (1..self.order).rev() {
+            self.fir_state[i] = self.fir_state[i - 1];
+        }
+        if self.order > 0 {
+            self.fir_state[0] = flush_subnormal(x);
+        }
+
+        // 2. Denominator all-pole lattice scaled by 1 / g_den -> exact 1 / A(z / gamma_d).
+        let y_pole = self.pole_lattice.process_sample(y_fir, k_den) * inv_g_den;
+
+        // 3. Adaptive first-order tilt compensation: 1 - mu z^-1
+        let y_tilt = y_pole - mu * self.tilt_prev;
+        self.tilt_prev = flush_subnormal(y_pole);
+
+        // 4. Smoothed per-sample RMS AGC matching pre-postfilter signal level.
+        self.p_in = flush_subnormal(0.99 * self.p_in + 0.01 * x * x);
+        self.p_out = flush_subnormal(0.99 * self.p_out + 0.01 * y_tilt * y_tilt);
+        let target_gain = ((self.p_in + 1e-7) / (self.p_out + 1e-7))
+            .sqrt()
+            .clamp(0.25, 4.0);
+        self.agc_gain = 0.96 * self.agc_gain + 0.04 * target_gain;
+
+        y_tilt * self.agc_gain
+    }
+}
+
+/// Log-frequency 12-TET pitch quantizer with `±0.08` semitone hysteresis deadband
+/// and `~10 ms` slew limiter (`REQ-03`).
+#[derive(Debug, Clone)]
+pub struct PitchQuantizer {
+    initialized: bool,
+    locked_semi: f32,
+    slew_semi: f32,
+}
+
+impl PitchQuantizer {
+    pub fn new() -> Self {
+        Self {
+            initialized: false,
+            locked_semi: 0.0,
+            slew_semi: 0.0,
+        }
+    }
+
+    /// Quantize continuous `f0_cont` (Hz) at sub-block rate (`2.5 ms`) toward 12-TET semitones.
+    pub fn process(&mut self, f0_cont: f32, pitch_quantize: f32) -> f32 {
+        let f0 = if f0_cont.is_finite() {
+            f0_cont.clamp(40.0, 2_000.0)
+        } else {
+            240.0
+        };
+        let q = if pitch_quantize.is_finite() {
+            pitch_quantize.clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+
+        let semi_cont = 12.0 * (f0 / 440.0).log2();
+        if !self.initialized {
+            self.locked_semi = semi_cont.round();
+            let target = (1.0 - q) * semi_cont + q * self.locked_semi;
+            self.slew_semi = target;
+            self.initialized = true;
+            return 440.0 * 2.0_f32.powf(self.slew_semi / 12.0);
+        }
+
+        // Hysteresis deadband (+/- 0.08 semitone beyond the +/- 0.50 midpoint).
+        if (semi_cont - self.locked_semi).abs() > 0.58 {
+            self.locked_semi = semi_cont.round();
+        }
+
+        let target_semi = (1.0 - q) * semi_cont + q * self.locked_semi;
+        // ~10 ms exponential slew at 2.5 ms sub-block update rate: 1 - exp(-2.5 / 10) ~= 0.221.
+        self.slew_semi += 0.221 * (target_semi - self.slew_semi);
+        440.0 * 2.0_f32.powf(self.slew_semi / 12.0)
+    }
+}
+
+impl Default for PitchQuantizer {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+/// Consonant-safe, voicing-gated metallic coloration stage (`REQ-02`, `REQ-03`).
+///
+/// Feeds a high-passed (`> 900 Hz`) copy of the voiced signal into a damped
+/// metallic comb resonator and two high-Q chassis resonators in parallel with
+/// the dry path—preserving full `F0`/`F1` warmth and pitch-RMS balance while
+/// adding unmistakable upper-harmonic metallic sheen. Bypasses completely when
+/// `voiced_gate == 0.0` (unvoiced fricatives/plosives) or `metallic_resonance == 0.0`.
+#[derive(Debug, Clone)]
+pub struct MetallicStage {
+    sample_rate: f32,
+    hp_in: Biquad,
+    comb_buf: [f32; 1024],
+    write_idx: usize,
+    comb_lp: f32,
+    chassis: [Biquad; 2],
+}
+
+impl MetallicStage {
+    pub fn new(sample_rate: u32, chassis_freqs_hz: [f32; 2], chassis_bw_hz: [f32; 2]) -> Self {
+        let fs = (sample_rate.max(8_000)) as f32;
+        Self {
+            sample_rate: fs,
+            hp_in: Biquad::butterworth_hp(950.0, fs),
+            comb_buf: [0.0; 1024],
+            write_idx: 0,
+            comb_lp: 0.0,
+            chassis: [
+                Biquad::bandpass(chassis_freqs_hz[0], chassis_bw_hz[0], fs),
+                Biquad::bandpass(chassis_freqs_hz[1], chassis_bw_hz[1], fs),
+            ],
+        }
+    }
+
+    #[inline]
+    #[allow(clippy::too_many_arguments)]
+    pub fn process(
+        &mut self,
+        x: f32,
+        f0_hz: f32,
+        comb_gain: f32,
+        comb_detune: f32,
+        chassis_mix: f32,
+        metallic_resonance: f32,
+        voiced_gate: f32,
+    ) -> f32 {
+        let eff = (metallic_resonance.clamp(0.0, 1.0) * voiced_gate.clamp(0.0, 1.0)).clamp(0.0, 1.0);
+        let g = (comb_gain.clamp(0.0, 0.95) * eff).clamp(0.0, 0.78);
+
+        let hi = self.hp_in.process(x);
+
+        // Detuned metallic cavity comb (1.5x f0 default -> shimmering fifth/inharmonic
+        // overtone ring above 950 Hz without cancelling F0/F1 or self-cancelling at 1/f0).
+        let detune = if comb_detune.is_finite() {
+            comb_detune.clamp(0.25, 4.0)
+        } else {
+            1.0
+        };
+        let delay = (self.sample_rate / (1.5 * f0_hz.max(40.0) * detune)).clamp(2.0, 1020.0);
+        let d0 = delay.floor() as usize;
+        let frac = delay - (d0 as f32);
+
+        let idx0 = (self.write_idx + 1024 - d0) & 1023;
+        let idx1 = (self.write_idx + 1024 - d0 - 1) & 1023;
+        let delayed = self.comb_buf[idx0] * (1.0 - frac) + self.comb_buf[idx1] * frac;
+
+        self.comb_lp = flush_subnormal(0.25 * self.comb_lp + 0.75 * delayed);
+
+        // Passive comb state update (peak <= 1.0), mixed in parallel for crisp metallic presence.
+        let y_comb = (1.0 - g) * hi + g * self.comb_lp;
+        self.comb_buf[self.write_idx] = flush_subnormal(y_comb);
+        self.write_idx = (self.write_idx + 1) & 1023;
+
+        let c0 = self.chassis[0].process(hi);
+        let c1 = self.chassis[1].process(hi);
+
+        let comb_wet = 0.85 * g;
+        let chassis_wet = (chassis_mix.clamp(0.0, 1.0) * eff * 2.2).clamp(0.0, 1.2);
+        let metallic_layer = comb_wet * y_comb + chassis_wet * (c0 + c1);
+
+        // Exact dry bypass when eff == 0.0 (unvoiced /s/ or metallic_resonance == 0).
+        (1.0 - 0.15 * eff) * x + metallic_layer
     }
 }
