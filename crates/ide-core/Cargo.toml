@@ -1,0 +1,12 @@
+[package]
+name = "ms_ide_core"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+description = "Headless pure-Rust backend for the Mechanical_Speak Tauri v2 Voice Authoring IDE"
+
+[dependencies]
+ms_engine = { path = "../engine" }
+ms_fitter = { path = "../fitter" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"

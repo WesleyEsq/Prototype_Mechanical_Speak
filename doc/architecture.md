@@ -12,7 +12,8 @@ Mechanical_Speak/
 │   ├── engine/        # [Phase 1] ms_engine: pure-Rust G2P, prosody, LSP/LPC DSP, .msv.json loader
 │   ├── cli/           # [Phase 1] ms_cli: tiny WAV audition runner (keeps file I/O out of ms_engine)
 │   ├── server/        # [Phase 2] ms_server: Axum HTTP API, Ogg Opus encoder/muxer, static web host
-│   └── fitter/        # [Phase 3] ms_fitter: native corpus.json loader, pitch-adaptive envelope, LSP fitting
+│   ├── fitter/        # [Phase 3] ms_fitter: native corpus.json loader, pitch-adaptive envelope, LSP fitting
+│   └── ide-core/      # [Phase 4] ms_ide_core: headless IDE state, Canvas 2D spectrogram tiles, 8 IPC handlers
 ├── apps/
 │   ├── chat-web/      # [Phase 2] Svelte 5 + TS progressive Opus chat client
 │   └── ide/           # [Phase 4] Svelte 5 + TS + Canvas 2D frontend + src-tauri/ (ms_ide)
@@ -39,7 +40,8 @@ Hard dependency DAG (`->` means "depends on"):
 - `ms_cli` -> `ms_engine` *(tiny dev tool for WAV export & parameter sweeps)*
 - `ms_server` -> `ms_engine`, Opus/Ogg codec, Axum/Tokio *(never depends on `ms_fitter` or Tauri)*
 - `ms_fitter` -> `ms_engine` *(reuses phoneme IDs, `.msv.json` schema, and forward DSP for verification/AbS)*
-- `ms_ide` (`apps/ide/src-tauri`) -> `ms_engine`, `ms_fitter`, Tauri v2
+- `ms_ide_core` -> `ms_engine`, `ms_fitter` *(pure Rust, headless, offline-testable)*
+- `ms_ide` (`apps/ide/src-tauri`) -> `ms_ide_core`, `ms_engine`, `ms_fitter`, Tauri v2 *(separate `[workspace]` so offline CI needs no WebKitGTK)*
 
 **Invariants (`REQ-07`, `NFR-03`):**
 1. `ms_engine` never links GUI, HTTP, async runtimes, C `libopus`, FFT/LPC solvers, or WAV/corpus parsers.

@@ -1,0 +1,21 @@
+[package]
+name = "ms_ide"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.75"
+description = "Mechanical_Speak Tauri v2 Linux Voice Authoring IDE shell"
+
+# Intentionally kept outside the root Cargo workspace members so offline CI and
+# `cargo test --workspace` pass without WebKitGTK/GTK3 development headers.
+[workspace]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+ms_engine = { path = "../../../crates/engine" }
+ms_fitter = { path = "../../../crates/fitter" }
+ms_ide_core = { path = "../../../crates/ide-core" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tauri = { version = "2", features = [] }

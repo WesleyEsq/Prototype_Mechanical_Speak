@@ -19,3 +19,4 @@ artifacts/
 # Web client dependencies and compiled bundles
 node_modules/
 apps/chat-web/dist/
+apps/ide/dist/
