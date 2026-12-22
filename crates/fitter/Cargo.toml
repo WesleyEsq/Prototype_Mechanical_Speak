@@ -1,0 +1,11 @@
+[package]
+name = "ms_fitter"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+description = "Offline stepwise voice-fitting pipeline for Mechanical_Speak"
+
+[dependencies]
+ms_engine = { path = "../engine" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
