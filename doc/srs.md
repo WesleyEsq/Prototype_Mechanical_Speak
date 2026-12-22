@@ -69,6 +69,7 @@ Low-resource, CPU-only Rust Text-to-Speech (TTS) engine for Single-Board Compute
 - **2026-12-21 — LSP/LPC Source-Filter over Klatt Formants:** Switched from Klatt `F1–F4` resonators + root-finding formant trackers to **LSP (Line Spectral Pairs)** + **5-band mixed excitation** + **adaptive postfiltering** for guaranteed filter stability, smooth interpolation, pleasant audio quality, and reliable fitting on high-pitched synthetic voicebanks (e.g., Adachi Rei style).
 - **2026-12-21 — Single Native Formats (JSON-First):** Dropped `oto.ini` and `TextGrid` from core crates in favor of one clean `corpus.json` input manifest and a JSON-first `.msv.json` model format (binary `.msv` deferred until schema stabilizes).
 - **2026-12-21 — Fast-Feedback Build Order:** Phase 1 (`ms_engine` + hand-authored `.msv.json` + WAV CLI) → Phase 2 (`ms_server` + `apps/chat-web`) → Phase 3 (`ms_fitter`) → Phase 4 (`apps/ide`).
+- **2026-12-21 — DSP Hardening & Review Fixes:** Locked down constant-per-sub-block `a_k`, step-down PARCOR gain normalization + adaptive postfilter tilt (`k_1`), postfilter RMS AGC, flat/differentiated excitation paired with `deemph_coeff`, perceptually anchored LR4 all-pass 5-band crossover, damped/normalized comb feedback, log-frequency `pitch_quantize` hysteresis, plosive/affricate/diphthong state machine, idempotent ticket TTL + `OPUS_GET_LOOKAHEAD`, and `default_metallic_resonance` / `emotion_presets` override semantics.
 - **2026-12-21 — Open Questions:** None blocking Phase 1 implementation.
 
 ## 7. Related Docs

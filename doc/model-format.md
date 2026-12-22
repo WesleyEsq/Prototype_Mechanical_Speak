@@ -56,7 +56,8 @@ ASCII X-SAMPA symbols used uniformly across G2P (`en`/`ja`/`es`), `ms_engine`, `
     "default_jitter": 0.08,
     "default_shimmer": 0.08,
     "default_breathiness": 0.12,
-    "default_clarity": 0.65
+    "default_clarity": 0.65,
+    "default_metallic_resonance": 0.55
   },
   "phones": {
     "a": {
@@ -110,11 +111,12 @@ ASCII X-SAMPA symbols used uniformly across G2P (`en`/`ja`/`es`), `ms_engine`, `
 ### Key Field Rules
 - `lsp_order`: Even integer in `12..=32` (`24` default at `24 kHz`; `28–32` recommended at `48 kHz`).
 - `aperiodicity_bands`: Fixed `5` for `version: 1` (values in `[0.0, 1.0]`).
-- `phones`: Keyed by exact X-SAMPA symbol string (`0..=55` above); all 56 phones must be present after load (unlisted entries fall back to built-in canonical LSP priors warped by `speaker.tract_warp` so starter hand-authored models can be concise!).
+- `phones`: Keyed by exact X-SAMPA symbol string (`0..=55` above); all 56 phones must be present after load (unlisted entries fall back to built-in canonical LSP priors warped by `speaker.tract_warp` so starter hand-authored models can be concise!). **Special phones `SIL` and `BR` also carry valid strictly ordered neutral LSP vectors** so model validation remains uniform without special-case exemptions.
 - `lsp_glide`: Optional end-of-phone LSP vector (used for diphthongs `eI`, `aI`, `OI`, `aU`, `oU` and transition-heavy segments).
 - `flags`: Subset of `["voiced", "nasal", "plosive", "fricative", "trill_mod"]`.
 - `observed`: `true` when fitted from a corpus, `false` when projected from canonical priors via `speaker.tract_warp`.
-- `diphones`: Optional sparse transitions (`<= 4096` entries) storing midpoint LSP envelopes for smoother fitted CV/VC moves.
+- `diphones`: Optional sparse transitions (`200–800` recommended to stay comfortably under `512 KB`, hard cap `<= 4096` entries; export rounds floats to 4 decimal places) storing midpoint LSP envelopes for smoother fitted CV/VC moves.
+- `emotion_presets`: Named **absolute override objects** matching `ProsodyParams` fields, merged in order: `speaker` defaults → `emotion_preset` overrides → request `ProsodyParams` overrides.
 
 ## 4. Future Binary Packing (`.msv`, Post-v1)
 Once the DSP schema freezes, an optional binary encoder/decoder may pack the exact same logical structs into a little-endian `MSV1` file with CRC32 (`~10–40 KB` typical) without changing `ms_engine` synthesis code.

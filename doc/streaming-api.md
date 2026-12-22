@@ -58,11 +58,11 @@ Returns loaded `.msv.json` models and runtime language capabilities:
   - `X-Content-Type-Options: nosniff`
 
 ### 2.3 `POST /api/speak/ticket` -> `GET /api/speak/stream/:ticket`
-Because HTML `<audio src="...">` elements issue `GET` requests only, `POST /api/speak/ticket` validates the JSON payload above, stores it in a bounded in-memory ring (`max 256` pending tickets, `30 s` single-use TTL), and returns `200 OK`:
+Because HTML `<audio src="...">` elements issue `GET` requests only (and may send probe/range requests before playback), `POST /api/speak/ticket` validates the JSON payload above, stores it in a bounded in-memory ring (`max 256` tickets, **`30 s` idempotent TTL**), and returns `200 OK`:
 ```json
 { "stream_url": "/api/speak/stream/9f3c2a1e..." }
 ```
-`GET /api/speak/stream/:ticket` consumes the ticket and emits the exact chunked `audio/ogg; codecs=opus` response as `POST /api/speak`.
+`GET /api/speak/stream/:ticket` emits the exact chunked `audio/ogg; codecs=opus` response as `POST /api/speak` while the ticket is valid. For message **replay** or **download `.opus`**, the client either re-calls `POST /api/speak` or reads from a tiny bounded server-side LRU cache of recently completed streams.
 
 ### 2.4 `GET /api/health` & Error Contract (`NFR-05`)
 - `GET /api/health` -> `200 OK` `{ "status": "ok", "voices_loaded": 1 }`.
@@ -70,7 +70,7 @@ Because HTML `<audio src="...">` elements issue `GET` requests only, `POST /api/
 
 ## 3. Progressive Ogg Opus Framing (`REQ-08`, `NFR-01`)
 Compliant with RFC 7845 (`libopus` / `audiopus` restricted exclusively to `ms_server`, `32 kbps` VBR mono, `20 ms` frames):
-1. **Page 0 (`BOS` flag):** `OpusHead` (`19 B`, version `1`, `1` channel, pre-skip `312` @ `48 kHz` granule base, input sample rate `24000`, `0 dB` output gain, mapping family `0`). Flushed immediately.
+1. **Page 0 (`BOS` flag):** `OpusHead` (`19 B`, version `1`, `1` channel, pre-skip queried dynamically via **`OPUS_GET_LOOKAHEAD`** at `48 kHz` granule base—never hardcoded—input sample rate matching the model, `0 dB` output gain, mapping family `0`). Flushed immediately.
 2. **Page 1:** `OpusTags` (`vendor = "Mechanical_Speak"`). Flushed immediately with Page 0.
 3. **Startup Audio Pages (first `200 ms`):** Flush **1 Opus packet (`20 ms`) per Ogg page** so browsers/players cross their decode threshold immediately (`< 150 ms` TTFC).
 4. **Steady Audio Pages:** Flush every **2 Opus packets (`40 ms`, `1920` granule increment @ `48 kHz`)** to keep Ogg header overhead `< 4%`.
@@ -79,7 +79,7 @@ Compliant with RFC 7845 (`libopus` / `audiopus` restricted exclusively to `ms_se
 ## 4. Chat Demo Web Client (`REQ-09`)
 Built in `apps/chat-web` (Svelte 5 + TypeScript + Vite):
 - **Chat Thread:** Scrollable prompt/reply timeline. Submitting text calls `POST /api/speak/ticket`, appends a reply bubble bound to `<audio src={stream_url} autoplay>`, and visualizes real-time output level via Web Audio `AnalyserNode` (`createMediaElementSource`).
-- **Per-Message Controls:** Play/pause, scrub bar (once stream completes), replay, and download `.opus`.
+- **Per-Message Controls:** Play/pause, scrub bar (once stream completes), replay, and download `.opus` (via re-`POST /api/speak` or bounded server LRU cache, since `<audio>` does not expose raw stream bytes to JS).
 - **Synthesis Control Drawer:** Voice selector, language toggle (`en` | `ja` | `es`), emotion preset pills, and real-time sliders for `volume` (applied immediately via Web Audio `GainNode` + sent on next turn), `speed`, `pitch_shift_semitones`, `pitch_quantize`, `tract_warp`, `clarity`, `metallic_resonance`, `vibrato_depth`, and `breathiness`.
 
 ## 5. Verification Hooks (`NFR-06`)

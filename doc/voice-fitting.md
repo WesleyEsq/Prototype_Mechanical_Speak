@@ -48,18 +48,20 @@ Re-running stage `N` invalidates only stages `> N` unless manual user overrides 
 
 ### Stage 1 — Native Corpus Import & Conditioning
 - Validates `corpus.json` (`format == "ms_corpus"`, `version == 1`, valid X-SAMPA phone symbols, non-negative ordered timestamps inside clip duration).
-- Accepts mono WAV (`16-bit`/`24-bit` PCM or `32-bit` float, `16–48 kHz`), resamples internally to `24 kHz`, removes DC offset, peak-normalizes to `-1 dBFS`, and flags clipped (`> 0.5%` saturated samples) or low-SNR (`< 18 dB`) clips.
+- Accepts mono WAV (`16-bit`/`24-bit` PCM or `32-bit` float, `16–48 kHz`), resamples internally to the project's configured `sample_rate` (`24000` or `48000` Hz), removes DC offset, peak-normalizes to `-1 dBFS`, and flags clipped (`> 0.5%` saturated samples) or low-SNR (`< 18 dB`) clips.
 
 ### Stage 2 — Boundary Refinement
 - Refines segment boundaries using `5 ms`-hop RMS energy, zero-crossing rate, and spectral flux (for plosive bursts / fricative onsets).
 - Splits each segment into `(onset_ms, steady_start_ms, steady_end_ms, release_ms)` and honors `user_locked: true` overrides from the IDE.
 
 ### Stage 3 — Pitch-Adaptive Envelope, LSP & 5-Band Aperiodicity Extraction
-Analyzes `25 ms` Hann-windowed frames (`5 ms` hop) **without fragile formant root-finding or Viterbi tracking**:
+Analyzes Hann-windowed frames (`5 ms` hop; window length `>= 25 ms` or `>= 3` pitch periods for low `F0`, zero-padded FFT `>= 1024`–`2048` @ `24 kHz` / doubled @ `48 kHz` for clean harmonic resolution) **without fragile formant root-finding or Viterbi tracking**:
 1. **Pitch & Voicing:** YIN estimator (`60–800 Hz`) extracting `F0(t)`, periodicity confidence, jitter/shimmer, and voicing probability.
-2. **Harmonic-Safe Smoothed Spectral Envelope:** Pre-emphasis (`1 - 0.90 z^-1`) → pitch-adaptive **True Envelope / cepstral-liftered log-spectrum** (prevents high-`F0` female/synthetic voices like Adachi Rei from locking onto individual harmonics!).
-3. **Envelope → Autocorrelation → LPC → LSP:** Inverse FFT of the smoothed power envelope yields regularized autocorrelation → Levinson-Durbin solves all-pole LPC (`order = 24` @ `24 kHz`) with gentle bandwidth expansion (`γ = 0.992`) → Chebyshev/bisection root-finding converts `A(z)` to strictly ordered **LSP angles** `ω[0..M]`.
-4. **5-Band Aperiodicity:** Compares harmonic comb energy against residual energy across the 5 Bark/ERB bands (`[0–1, 1–2.5, 2.5–4.5, 4.5–7.5, 7.5–12] kHz`) to produce `aperiodicity[0..5]` per frame.
+2. **Harmonic-Safe Smoothed Spectral Envelope:** Pre-emphasis (`1 - 0.90 z^-1`, stored as `deemph_coeff` and paired with flat/differentiated synthesis excitation) →
+   - *Voiced frames:* pitch-adaptive **True Envelope / cepstral-liftered log-spectrum** (prevents high-`F0` female/synthetic voices like Adachi Rei from locking onto individual harmonics!).
+   - *Unvoiced frames (fallback):* direct windowed autocorrelation LPC with bandwidth expansion (`γ = 0.992`).
+3. **Envelope → Autocorrelation → LPC → LSP:** Inverse FFT of the smoothed power envelope yields regularized autocorrelation → Levinson-Durbin solves all-pole LPC (`order = 24` @ `24 kHz`, `28–32` @ `48 kHz`) with gentle bandwidth expansion (`γ = 0.992`) → Chebyshev/bisection root-finding converts `A(z)` to strictly ordered **LSP angles** `ω[0..M]`.
+4. **5-Band Aperiodicity:** Compares harmonic comb energy against residual energy across the perceptual 5-band scale (edges anchored at `[1000, 2500, 4500, 7500] Hz`; Band 4 extends to Nyquist) to produce `aperiodicity[0..5]` per frame. At high `F0` (`400–500 Hz`), Band 0 uses the zero-padded FFT to separate its ~2 harmonics reliably.
 5. **Timbre & Metallic Profile:** Estimates average spectral tilt, voiced pulse openness, and persistent narrowband chassis/comb peaks from voiced residuals to seed `speaker.chassis_freqs_hz` and `speaker.metallic_comb_gain`.
 
 ### Stage 4 — Phone Aggregation, Cross-Lingual Warp & Optional AbS Polish

@@ -13,7 +13,7 @@ Classic 1980s LPC sounds harsh and muffled because it uses raw impulse trains, b
 
 ## 2. Framing & Control Rates
 - **Audio rates:** `24_000 Hz` default (`480` samples / `20 ms` frame) or `48_000 Hz` (`960` samples / `20 ms` frame), matching Opus native framing with zero resampling.
-- **Sub-frame control rate:** LSP interpolation, LSP→LPC conversion, excitation gains, and band aperiodicities update every `2.5 ms` (`60` samples @ `24 kHz`, 8 sub-blocks per frame) with linear parameter ramping to eliminate zipper noise while keeping Cortex-A53 CPU well under `RTF < 0.20` (`NFR-01`).
+- **Sub-frame control rate:** LSP interpolation, LSP→LPC conversion, PARCOR gain normalization, excitation gains, and band aperiodicities update every `2.5 ms` (`60` samples @ `24 kHz`, 8 sub-blocks per frame; optionally `1.25 ms` on fast transients). **Direct-form `a_k` coefficients are held constant inside each sub-block**—never linearly interpolated between sub-blocks—to guarantee stability while eliminating zipper noise (`RTF < 0.20`, `NFR-01`).
 
 ## 3. Multilingual G2P & Prosody Planner (`REQ-01`, `REQ-03`)
 Maps UTF-8 input into `Vec<PhoneEvent>` over the 56-phone inventory (`doc/model-format.md`):
@@ -24,7 +24,7 @@ Maps UTF-8 input into `Vec<PhoneEvent>` over the 56-phone inventory (`doc/model-
 ### Runtime `ProsodyParams` Contract
 | Field | Range | Default | Effect |
 | :--- | :--- | :--- | :--- |
-| `emotion_preset` | `Option<String>` | `"neutral"` | Base multipliers loaded from `.msv.json` before overrides |
+| `emotion_preset` | `Option<String>` | `"neutral"` | Absolute override values merged in order: `speaker` defaults → `emotion_preset` overrides → request `ProsodyParams` overrides |
 | `pitch_shift_semitones` | `[-12.0, +12.0]` | `0.0` | Global `F0` transposition |
 | `pitch_quantize` | `[0.0, 1.0]` | model default | Blends smooth `F0` glide (`0.0`) with 12-TET semitone steps (`1.0`) |
 | `speed` | `[0.5, 2.0]` | `1.0` | Scales phoneme durations (`1 / speed`, vowels stretched more than plosives) |
@@ -38,8 +38,11 @@ Maps UTF-8 input into `Vec<PhoneEvent>` over the 56-phone inventory (`doc/model-
 | `metallic_resonance` | `[0.0, 1.0]` | model default | Scales PolyBLEP saw mix, keytracked comb feedback, and chassis shimmer |
 
 **Pitch-quantization law (`REQ-03`):**
-`f0_step = 440.0 * 2.0^((round(12.0 * log2(f0_cont / 440.0))) / 12.0)`
-`f0_eff  = (1.0 - pitch_quantize) * f0_cont + pitch_quantize * f0_step`
+Computed in **log-frequency (semitones)** with a small `~10 ms` hysteresis/slew limiter to prevent pitch chatter near half-semitone boundaries:
+`semi_cont = 12.0 * log2(f0_cont / 440.0)`
+`semi_step = round_with_hysteresis(semi_cont)` *(e.g. `±0.08` semitone deadband)*
+`semi_eff  = (1.0 - pitch_quantize) * semi_cont + pitch_quantize * semi_step`
+`f0_eff    = 440.0 * 2.0^(slew_limit(semi_eff) / 12.0)`
 
 ## 4. DSP Signal Graph (`REQ-02`)
 
@@ -49,10 +52,10 @@ Maps UTF-8 input into `Vec<PhoneEvent>` over the 56-phone inventory (`doc/model-
   [xorshift32 Noise -> 5-Band Bark/ERB Crossover] ─────────┘         (per-band aperiodicity a_0..a_4)
                                                                             │
                                                                             ▼
-  [Gain / Plosive Burst Envelope] ──> [All-Pole LPC Synthesis Filter 1 / A(z) (from interpolated LSP)]
+  [Gain Norm sqrt(∏(1-k_i²)) / Burst Env] ──> [All-Pole LPC 1/A(z) (constant per sub-block)]
                                                                             │
                                                                             ▼
-  [Adaptive Spectral Postfilter (A(z/gamma_n) / A(z/gamma_d) + Tilt)]
+  [De-emphasis 1/(1 - deemph_coeff*z^-1) -> Adaptive Postfilter + RMS AGC + Adaptive Tilt]
                                                                             │
                                                                             ▼
   [Voicing-Gated Metallic Stage: Keytracked Comb + Subtle Chassis Resonators]
@@ -61,30 +64,38 @@ Maps UTF-8 input into `Vec<PhoneEvent>` over the 56-phone inventory (`doc/model-
   [20 Hz DC Blocker -> Soft Waveshaper/Limiter [-1.0, 1.0]] ──> mono f32 PCM
 ```
 
-### 4.1 5-Band Mixed Excitation (Pleasantness Core)
-- **5 crossover bands (@ `24 kHz`):** `[0–1000, 1000–2500, 2500–4500, 4500–7500, 7500–12000] Hz` (fixed 2nd-order Linkwitz-Riley / Butterworth biquad split; scales proportionally at `48 kHz`).
+### 4.1 5-Band Mixed Excitation & Pre-Emphasis Budget (Pleasantness Core)
+- **5 perceptual Bark/ERB bands:** Band edges are **anchored in Hz** at `[1000, 2500, 4500, 7500] Hz` regardless of sample rate—Band 0..3 stay fixed (`[0–1, 1–2.5, 2.5–4.5, 4.5–7.5] kHz`) and only Band 4 extends to Nyquist (`7.5–12 kHz` @ `24 kHz`, `7.5–24 kHz` @ `48 kHz`).
+- **Phase-aligned crossover:** Uses **4th-order Linkwitz-Riley (LR4)** crossover pairs with **matched all-pass phase alignment** along lower branches so re-summing with `a_b = 0` across all 5 bands is flat with zero crossover notches.
 - Each band `b` mixes periodic voiced signal `p_b[n]` and noise `w_b[n]` using interpolated aperiodicity `a_b ∈ [0.0, 1.0]`:
   `e_b[n] = sqrt(1 - a_b) * p_b[n] + sqrt(a_b) * w_b[n]`
-- **Periodic source:** Blends a warm bandlimited glottal pulse (smooth Rosenberg/LF-lite shape with adjustable `open_quotient` and low-pass brightness) with an anti-aliased **PolyBLEP sawtooth** weighted by `metallic_source_mix * metallic_resonance` for clean, harmonic robotic sparkle.
+- **Pre-emphasis / excitation tilt alignment:** Because analysis applies pre-emphasis `1 - deemph_coeff * z^-1` (removing the natural `-6 dB/oct` glottal + lip-radiation slope) and synthesis applies matching de-emphasis `1 / (1 - deemph_coeff * z^-1)`, the periodic excitation is generated **spectrally flat / differentiated** (a bandlimited **glottal-derivative** LF-lite pulse blended with an anti-aliased **PolyBLEP sawtooth** weighted by `metallic_source_mix * metallic_resonance`, plus flat `xorshift32` noise). This avoids double rolloff and keeps lows crisp rather than muddy.
 - **Noise source:** Per-stream deterministic `xorshift32` PRNG (no syscalls), giving identical deterministic renders for identical inputs.
 
-### 4.2 LSP Interpolation & All-Pole Synthesis Filter
-- Each frame interpolates **even-order LSP angles** `ω[0..M]` (default `M = 24` @ `24 kHz`, max `M = 32` pre-allocated) between phoneme targets using manner-class smoothing `tau_ms` plus optional sparse diphone midpoint targets.
+### 4.2 LSP Interpolation, All-Pole Filter & Free Gain Normalization
+- Each sub-block interpolates **even-order LSP angles** `ω[0..M]` (default `M = 24` @ `24 kHz`, max `M = 32` pre-allocated) between phoneme targets using manner-class smoothing `tau_ms` plus optional sparse diphone midpoint targets.
 - **Runtime Vocal-Tract Warp:** Applies a single-parameter bilinear all-pass warp to each `ω_i` using `α = clamp(speaker.tract_warp + params.tract_warp, -0.35, 0.35)`:
   `ω'_i = ω_i + 2 * atan((α * sin(ω_i)) / (1 - α * cos(ω_i)))`
-- **Stability Invariant (`NFR-05`):** Before converting LSP → LPC polynomial `A(z) = 0.5 * (P(z) + Q(z))`, enforce `ω'_0 >= 0.004`, `ω'_{M-1} <= π - 0.004`, and `ω'_i - ω'_{i-1} >= 0.004`. This guarantees every root of `A(z)` stays strictly inside the unit circle (`|p| < 1`), making unstable filter explosions mathematically impossible.
-- **Evaluation:** Sub-block linear interpolation of `a_k` coefficients (or reflection/PARCOR form) with a `1 / A(z)` direct-form synthesis loop (`M = 24` multiply-adds/sample). Optional pre-emphasis de-emphasis pair (`1 / (1 - 0.90 z^-1)` or tuned `deemph_coeff`) matches the fitter's analysis pre-emphasis.
-- **Trill & Plosives:** Spanish trill (`rr`) applies a `28 Hz` amplitude/aperiodicity modulation; plosives (`p, b, t, d, k, g`) execute a short silence/closure dip followed by a brief burst gain ramp into vowel onset.
+- **Stability Invariant (`NFR-05`):** Before converting LSP → LPC polynomial `A(z) = 0.5 * (P(z) + Q(z))`, enforce `ω'_0 >= 0.004`, `ω'_{M-1} <= π - 0.004`, and `ω'_i - ω'_{i-1} >= 0.004`. This guarantees every root of `A(z)` stays strictly inside the unit circle (`|p| < 1`).
+- **Constant Sub-Block Evaluation:** `a_k` coefficients are **never linearly interpolated** directly across sub-blocks (which could momentarily push poles outside the unit circle). Hold `a_k` constant within each `2.5 ms` (or `1.25 ms` on transients) sub-block, or use lattice/PARCOR evaluation if per-sample interpolation is desired.
+- **Free Step-Down Gain Normalization & `k_1`:** Once per sub-block, a lightweight backward Levinson step-down converts `a_k` to PARCOR reflection coefficients `k_1..k_M` (clamped `|k_i| <= 0.995`). Multiplying the excitation by `g_norm = sqrt(prod(1 - k_i^2))` normalizes `1 / A(z)` to **constant unit white-noise RMS** across sharp vowels and flat fricatives without storing extra energy fields in `.msv.json`, and exposes `k_1` for adaptive postfilter tilt.
 
-### 4.3 Adaptive Spectral Postfilter (Modern Codec Polish)
-Classic CELP/SILK postfilter applied to the synthesized output with strength controlled by `clarity`:
-- Pole-zero shaping `H_pf(z) = A(z / γ_n) / A(z / γ_d)` with `γ_n = 0.5 * clarity`, `γ_d = 0.8 * clarity`, gently accentuating formant peaks and attenuating noisy valleys between harmonics.
-- First-order tilt compensation `1 - μ z^-1` keeps high frequencies bright and natural without sounding boomy.
+### 4.3 Sub-Segment Phoneme Mechanics
+- **Plosives (`p, b, t, d, k, g`):** 3-phase state machine across `base_duration_ms`: (1) **Closure** (silence for voiceless, low-amplitude muffled voice-bar for voiced), (2) **Burst** (`burst_duration_ms` shaped noise impulse through target LPC), (3) **VOT Aspiration** (brief fading high-aperiodicity ramp into the next vowel).
+- **Affricates (`tS, dZ, ts, dz`):** Same closure + burst, transitioning immediately into a sustained frication tail instead of pure aspiration.
+- **Diphthongs (`eI, aI, OI, aU, oU`):** Hold `lsp_steady` for ~30% of duration, linearly interpolate LSP angles to `lsp_glide` across the middle ~50%, and settle on `lsp_glide` for the final ~20%.
+- **Trill (`rr`):** Applies a `28 Hz` amplitude/aperiodicity modulation across steady frames.
 
-### 4.4 Consonant-Safe Metallic Stage
+### 4.4 Adaptive Spectral Postfilter & RMS AGC (Modern Codec Polish)
+Classic CELP/SILK postfilter applied after de-emphasis with strength controlled by `clarity`:
+- Pole-zero shaping `H_pf(z) = A(z / γ_n) / A(z / γ_d)` with `γ_n = 0.5 * clarity`, `γ_d = 0.8 * clarity`, gently accentuating formant peaks and attenuating inter-harmonic noise valleys.
+- **Adaptive Tilt Compensation:** First-order FIR `1 - μ z^-1` where `μ` scales from the step-down reflection coefficient `k_1` (`μ = clamp(0.4 * clarity * (-k_1), -0.35, 0.50)`), brightening voiced vowels while preventing unvoiced fricatives (`s`, `S`, `f`) from turning shrill.
+- **Smoothed Block RMS AGC:** Matches postfiltered sub-block RMS to pre-postfilter sub-block RMS via a smoothed per-sample gain multiplier so sweeping `clarity` never causes loudness jumps.
+
+### 4.5 Consonant-Safe Metallic Stage
 - Driven by a smooth `voiced_gate ∈ [0.0, 1.0]` (high on voiced vowels/sonorants, automatically attenuated toward `0.0` on unvoiced fricatives/plosives) so sibilants (`s`, `S`, `f`, `tS`) stay crisp.
-- **Keytracked Comb:** Fractional-delay comb tuned to `fs / (f0_eff * metallic_comb_detune)` with feedback `g = clamp(metallic_comb_gain * metallic_resonance * voiced_gate, 0.0, 0.78)`.
-- **Subtle Chassis Biquads:** Two parallel fixed high-Q band-pass resonators (`chassis_freqs_hz`, `chassis_bw_hz`) mixed gently (`* metallic_resonance * voiced_gate`) for a signature mechanical "speaker body" sheen.
+- **Keytracked Comb:** Fractional-delay comb tuned to `fs / (f0_eff * metallic_comb_detune)` with feedback `g = clamp(metallic_comb_gain * metallic_resonance * voiced_gate, 0.0, 0.78)`, a **gentle 1-pole low-pass damping filter** inside the feedback path, and `(1 - g)` wet normalization so resonant peaks never clip or add `+13 dB` spikes.
+- **Subtle Chassis Biquads:** Two parallel fixed high-Q band-pass resonators (`chassis_freqs_hz`, `chassis_bw_hz`) mixed gently (`* chassis_mix * metallic_resonance * voiced_gate`) for a signature mechanical "speaker body" sheen.
 - **Output Conditioning:** `20 Hz` 1-pole DC blocker + gentle soft limiter `y / (1 + 0.15 * |y|)` clamped to `[-1.0, 1.0]`.
 
 ## 5. Numerical Stability Guarantees (`NFR-05`)
