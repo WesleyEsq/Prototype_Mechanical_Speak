@@ -12,7 +12,10 @@ Operational rules for AI agents and contributors working in this repository.
 - **Hot synthesis loop:** Zero heap allocations inside per-frame rendering (`render_frame(&mut [f32])`); clamp DSP coefficients to prevent `NaN`/`Inf` blowups.
 - **Separate `fitter` crate:** All native corpus parsing (`corpus.json`, WAV), pitch-adaptive envelope/LSP extraction, and optimization live outside `engine` so SBC runtime binaries stay minimal. No legacy `oto.ini` or `TextGrid` parsers inside core crates.
 - **Opus isolation:** Keep Opus encoding in the HTTP `server` crate (or a dedicated audio-codec wrapper), never inside `engine`.
-- **Data hygiene:** Never commit raw voicebank recordings or external corpora. Keep local training assets strictly inside git-ignored `artifacts/`.
+- **Data hygiene (`artifacts/` 3-bucket layout):** Never commit raw voicebank recordings or external corpora. Keep local assets strictly inside git-ignored `artifacts/` with **zero loose files at the root**:
+  - `artifacts/datasets/<name>/` — Read-only external sources (voicebanks, raw lexicons). Never auto-delete.
+  - `artifacts/projects/<voice_slug>/` — Resumable Phase 3/4 voice-fitting workspaces (`corpus.json`, stage checkpoints, exports).
+  - `artifacts/scratch/` — Ephemeral agent renders, spectrograms, and sweeps. Reuse fixed filenames (`check.wav`, `before.wav`, `after.wav`, `sweep.wav`) while iterating and prune scratch files once a task finishes.
 
 ## 3. Backend TDD Workflow (Mandatory)
 All Rust backend crates (`engine`, `fitter`, `server`) follow **Red -> Green -> Refactor**:

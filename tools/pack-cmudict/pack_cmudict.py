@@ -186,7 +186,7 @@ def encode_mscm(sorted_entries: list[tuple[bytes, bytes]]) -> bytes:
 
 def main() -> int:
     ap = argparse.ArgumentParser(description="Pack CMUdict into MSCM v1 binary table.")
-    ap.add_argument("--input", default="artifacts/cmudict/cmudict.dict", help="CMUdict .dict path")
+    ap.add_argument("--input", default="artifacts/datasets/cmudict/cmudict.dict", help="CMUdict .dict path")
     ap.add_argument("--output", default="crates/engine/data/en_cmudict.bin", help="Output .bin path")
     args = ap.parse_args()
 
