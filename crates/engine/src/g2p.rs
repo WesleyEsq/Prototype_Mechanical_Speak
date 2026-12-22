@@ -477,6 +477,49 @@ fn spanish_word(word: &str, out: &mut Vec<G2pToken>) {
         return;
     }
 
+    // De-stress common unstressed Spanish function clitics so content words stand out clearly.
+    let is_es_clitic = accented_vowel_pos.is_none()
+        && matches!(
+            word,
+            "el" | "la"
+                | "los"
+                | "las"
+                | "un"
+                | "una"
+                | "unos"
+                | "unas"
+                | "de"
+                | "del"
+                | "al"
+                | "en"
+                | "con"
+                | "sin"
+                | "por"
+                | "para"
+                | "que"
+                | "se"
+                | "me"
+                | "te"
+                | "le"
+                | "lo"
+                | "les"
+                | "nos"
+                | "su"
+                | "sus"
+                | "tu"
+                | "tus"
+                | "mi"
+                | "mis"
+                | "y"
+                | "e"
+                | "o"
+                | "u"
+                | "a"
+        );
+    if is_es_clitic {
+        return;
+    }
+
     // Apply Spanish lexical stress rule: written accent > penultimate (vowel/n/s) > final.
     let stress_pos = if let Some(pos) = accented_vowel_pos {
         pos
@@ -914,6 +957,52 @@ fn g2p_english(text: &str) -> Vec<G2pToken> {
 }
 
 fn english_word(word: &str, out: &mut Vec<G2pToken>) {
+    let start_idx = out.len();
+    english_word_inner(word, out);
+
+    // De-stress common English function clitics so content words carry phrase rhythm.
+    if is_en_clitic(word) {
+        for tok in &mut out[start_idx..] {
+            tok.stress = Stress::Unstressed;
+        }
+    }
+}
+
+fn is_en_clitic(word: &str) -> bool {
+    matches!(
+        word,
+        "the"
+            | "a"
+            | "an"
+            | "of"
+            | "to"
+            | "in"
+            | "on"
+            | "at"
+            | "for"
+            | "by"
+            | "with"
+            | "from"
+            | "is"
+            | "are"
+            | "was"
+            | "were"
+            | "be"
+            | "your"
+            | "my"
+            | "our"
+            | "its"
+            | "his"
+            | "her"
+            | "their"
+            | "and"
+            | "or"
+            | "as"
+            | "that"
+    )
+}
+
+fn english_word_inner(word: &str, out: &mut Vec<G2pToken>) {
     // 1. Direct lookup in compact embedded CMUdict (`MSCM` v1, 124k+ words, zero allocs).
     if let Some(packed) = lookup_en_cmudict(word) {
         emit_packed_phones(packed, out);

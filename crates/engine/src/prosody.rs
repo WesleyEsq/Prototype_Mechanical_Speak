@@ -146,18 +146,20 @@ fn plan_phrase(
         let mut dur = model.base_duration_ms(tok.phone);
         dur *= (tok.dur_scale_x100 as f32) / 100.0;
 
+        let manner = tok.phone.manner();
         match tok.stress {
-            Stress::Primary => dur *= 1.14,
+            Stress::Primary => dur *= 1.22,
             Stress::Secondary => dur *= 1.05,
             Stress::Unstressed => {
                 if tok.phone.as_symbol() == "@" {
+                    dur *= 0.70;
+                } else if matches!(manner, PhoneManner::Vowel) {
                     dur *= 0.80;
                 }
             }
         }
 
         // Consonant-cluster tightening (e.g., "s t", "s p", "b l") prevents broken words.
-        let manner = tok.phone.manner();
         if is_consonant_manner(manner) {
             let prev_is_c = i > 0 && is_consonant_manner(phrase[i - 1].phone.manner());
             let next_is_c = i + 1 < n && is_consonant_manner(phrase[i + 1].phone.manner());
@@ -187,11 +189,13 @@ fn plan_phrase(
         }
 
         let gain_scale = match tok.stress {
-            Stress::Primary => 1.06,
+            Stress::Primary => 1.08,
             Stress::Secondary => 1.02,
             Stress::Unstressed => {
                 if tok.phone.as_symbol() == "@" {
-                    0.90
+                    0.88
+                } else if matches!(manner, PhoneManner::Vowel) {
+                    0.93
                 } else {
                     1.0
                 }

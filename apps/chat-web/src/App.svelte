@@ -23,7 +23,7 @@
   let voices = $state<VoiceSummary[]>([]);
   let voiceId = $state('');
   let lang = $state<LanguageCode>('en');
-  let params = $state<ControlParams>(defaultsForPreset('robotic'));
+  let params = $state<ControlParams>(defaultsForPreset('neutral'));
 
   let inputText = $state('');
   let messages = $state<ChatMessage[]>([]);
@@ -67,8 +67,8 @@
       voices = loadedVoices;
       if (loadedVoices.length > 0) {
         voiceId = loadedVoices[0].voice_id;
-        const defaultPreset = loadedVoices[0].emotion_presets.includes('robotic')
-          ? 'robotic'
+        const defaultPreset = loadedVoices[0].emotion_presets.includes('neutral')
+          ? 'neutral'
           : (loadedVoices[0].emotion_presets[0] ?? 'neutral');
         params = defaultsForPreset(defaultPreset);
       }

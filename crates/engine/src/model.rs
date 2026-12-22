@@ -260,14 +260,14 @@ impl MannerTauMs {
 impl Default for MannerTauMs {
     fn default() -> Self {
         Self {
-            vowel: 22.0,
-            diphthong: 26.0,
-            plosive: 10.0,
-            affricate: 14.0,
-            fricative: 14.0,
-            nasal: 20.0,
-            liquid: 24.0,
-            glide: 22.0,
+            vowel: 16.0,
+            diphthong: 20.0,
+            plosive: 7.0,
+            affricate: 10.0,
+            fricative: 10.0,
+            nasal: 14.0,
+            liquid: 14.0,
+            glide: 14.0,
         }
     }
 }
@@ -796,51 +796,51 @@ const CANONICAL_PRIORS: [PhonePriorSpec; 56] = [
 
     // 22..=27: Plosives (6)
     // 22: p
-    prior([(900.0, 350.0), (1850.0, 450.0), (3200.0, 550.0), (4800.0, 650.0)], None, UNVOICED_STOP_AP, -5.0, 68.0, 12.0, FLAG_PLOSIVE),
+    prior([(900.0, 350.0), (1850.0, 450.0), (3200.0, 550.0), (4800.0, 650.0)], None, UNVOICED_STOP_AP, -3.5, 64.0, 13.0, FLAG_PLOSIVE),
     // 23: b
-    prior([(260.0, 95.0), (1100.0, 300.0), (2200.0, 400.0), (3500.0, 550.0)], None, VOICED_STOP_AP, -4.0, 62.0, 11.0, FLAG_VOICED | FLAG_PLOSIVE),
+    prior([(260.0, 95.0), (1100.0, 300.0), (2200.0, 400.0), (3500.0, 550.0)], None, VOICED_STOP_AP, -2.5, 58.0, 12.0, FLAG_VOICED | FLAG_PLOSIVE),
     // 24: t
-    prior([(3400.0, 450.0), (4900.0, 550.0), (6600.0, 650.0), (8400.0, 750.0)], None, UNVOICED_STOP_AP, -4.5, 68.0, 13.0, FLAG_PLOSIVE),
+    prior([(3400.0, 450.0), (4900.0, 550.0), (6600.0, 650.0), (8400.0, 750.0)], None, UNVOICED_STOP_AP, -5.5, 64.0, 14.0, FLAG_PLOSIVE),
     // 25: d
-    prior([(280.0, 95.0), (2400.0, 350.0), (3900.0, 480.0), (5800.0, 600.0)], None, VOICED_STOP_AP, -3.5, 62.0, 11.0, FLAG_VOICED | FLAG_PLOSIVE),
+    prior([(280.0, 95.0), (2400.0, 350.0), (3900.0, 480.0), (5800.0, 600.0)], None, VOICED_STOP_AP, -2.5, 58.0, 12.0, FLAG_VOICED | FLAG_PLOSIVE),
     // 26: k
-    prior([(1900.0, 320.0), (3100.0, 420.0), (4600.0, 550.0), (6400.0, 650.0)], None, UNVOICED_STOP_AP, -4.5, 72.0, 15.0, FLAG_PLOSIVE),
+    prior([(1900.0, 320.0), (3100.0, 420.0), (4600.0, 550.0), (6400.0, 650.0)], None, UNVOICED_STOP_AP, -4.0, 68.0, 15.0, FLAG_PLOSIVE),
     // 27: g
-    prior([(280.0, 95.0), (1950.0, 300.0), (3150.0, 420.0), (4800.0, 580.0)], None, VOICED_STOP_AP, -3.5, 65.0, 12.0, FLAG_VOICED | FLAG_PLOSIVE),
+    prior([(280.0, 95.0), (1950.0, 300.0), (3150.0, 420.0), (4800.0, 580.0)], None, VOICED_STOP_AP, -2.5, 60.0, 12.0, FLAG_VOICED | FLAG_PLOSIVE),
 
     // 28..=31: Affricates (4)
     // 28: tS (/tʃ/)
-    prior([(2700.0, 380.0), (4000.0, 480.0), (5600.0, 600.0), (7400.0, 700.0)], None, UNVOICED_FRIC_AP, -1.5, 88.0, 14.0, FLAG_PLOSIVE | FLAG_FRICATIVE),
+    prior([(2700.0, 380.0), (4000.0, 480.0), (5600.0, 600.0), (7400.0, 700.0)], None, UNVOICED_FRIC_AP, -4.5, 84.0, 14.0, FLAG_PLOSIVE | FLAG_FRICATIVE),
     // 29: dZ (/dʒ/)
-    prior([(280.0, 95.0), (2650.0, 380.0), (4000.0, 480.0), (5700.0, 600.0)], None, VOICED_FRIC_AP, -4.0, 82.0, 12.0, FLAG_VOICED | FLAG_PLOSIVE | FLAG_FRICATIVE),
+    prior([(280.0, 95.0), (2650.0, 380.0), (4000.0, 480.0), (5700.0, 600.0)], None, VOICED_FRIC_AP, -4.0, 78.0, 12.0, FLAG_VOICED | FLAG_PLOSIVE | FLAG_FRICATIVE),
     // 30: ts
-    prior([(5000.0, 450.0), (6600.0, 550.0), (8200.0, 650.0), (9600.0, 750.0)], None, UNVOICED_FRIC_AP, -1.5, 84.0, 13.0, FLAG_PLOSIVE | FLAG_FRICATIVE),
+    prior([(5000.0, 450.0), (6600.0, 550.0), (8200.0, 650.0), (9600.0, 750.0)], None, UNVOICED_FRIC_AP, -5.0, 80.0, 13.0, FLAG_PLOSIVE | FLAG_FRICATIVE),
     // 31: dz
-    prior([(280.0, 95.0), (4600.0, 450.0), (6300.0, 550.0), (8000.0, 650.0)], None, VOICED_FRIC_AP, -4.0, 78.0, 12.0, FLAG_VOICED | FLAG_PLOSIVE | FLAG_FRICATIVE),
+    prior([(280.0, 95.0), (4600.0, 450.0), (6300.0, 550.0), (8000.0, 650.0)], None, VOICED_FRIC_AP, -4.5, 74.0, 12.0, FLAG_VOICED | FLAG_PLOSIVE | FLAG_FRICATIVE),
 
     // 32..=43: Fricatives (12)
     // 32: f
-    prior([(2200.0, 650.0), (4500.0, 800.0), (6800.0, 850.0), (9000.0, 900.0)], None, UNVOICED_FRIC_AP, -4.0, 78.0, 0.0, FLAG_FRICATIVE),
+    prior([(2200.0, 650.0), (4500.0, 800.0), (6800.0, 850.0), (9000.0, 900.0)], None, UNVOICED_FRIC_AP, -7.0, 74.0, 0.0, FLAG_FRICATIVE),
     // 33: v
-    prior([(280.0, 95.0), (2100.0, 550.0), (4400.0, 750.0), (6800.0, 850.0)], None, VOICED_FRIC_AP, -6.5, 72.0, 0.0, FLAG_VOICED | FLAG_FRICATIVE),
+    prior([(280.0, 95.0), (2100.0, 550.0), (4400.0, 750.0), (6800.0, 850.0)], None, VOICED_FRIC_AP, -6.5, 68.0, 0.0, FLAG_VOICED | FLAG_FRICATIVE),
     // 34: T (/θ/)
-    prior([(2800.0, 700.0), (5200.0, 800.0), (7400.0, 850.0), (9400.0, 900.0)], None, UNVOICED_FRIC_AP, -4.5, 76.0, 0.0, FLAG_FRICATIVE),
+    prior([(2800.0, 700.0), (5200.0, 800.0), (7400.0, 850.0), (9400.0, 900.0)], None, UNVOICED_FRIC_AP, -7.5, 72.0, 0.0, FLAG_FRICATIVE),
     // 35: D (/ð/)
-    prior([(290.0, 95.0), (2400.0, 600.0), (4800.0, 750.0), (7200.0, 85.0)], None, VOICED_FRIC_AP, -7.0, 66.0, 0.0, FLAG_VOICED | FLAG_FRICATIVE),
+    prior([(290.0, 95.0), (2400.0, 600.0), (4800.0, 750.0), (7200.0, 85.0)], None, VOICED_FRIC_AP, -7.0, 62.0, 0.0, FLAG_VOICED | FLAG_FRICATIVE),
     // 36: s
-    prior([(5400.0, 420.0), (6900.0, 520.0), (8400.0, 620.0), (9800.0, 720.0)], None, UNVOICED_FRIC_AP, -1.5, 74.0, 0.0, FLAG_FRICATIVE),
+    prior([(5400.0, 420.0), (6900.0, 520.0), (8400.0, 620.0), (9800.0, 720.0)], None, UNVOICED_FRIC_AP, -6.5, 70.0, 0.0, FLAG_FRICATIVE),
     // 37: z
-    prior([(280.0, 95.0), (5000.0, 450.0), (6700.0, 550.0), (8300.0, 650.0)], None, VOICED_FRIC_AP, -4.0, 74.0, 0.0, FLAG_VOICED | FLAG_FRICATIVE),
+    prior([(280.0, 95.0), (5000.0, 450.0), (6700.0, 550.0), (8300.0, 650.0)], None, VOICED_FRIC_AP, -5.5, 70.0, 0.0, FLAG_VOICED | FLAG_FRICATIVE),
     // 38: S (/ʃ/)
-    prior([(2650.0, 380.0), (3950.0, 480.0), (5500.0, 580.0), (7300.0, 680.0)], None, UNVOICED_FRIC_AP, -1.5, 78.0, 0.0, FLAG_FRICATIVE),
+    prior([(2650.0, 380.0), (3950.0, 480.0), (5500.0, 580.0), (7300.0, 680.0)], None, UNVOICED_FRIC_AP, -5.0, 74.0, 0.0, FLAG_FRICATIVE),
     // 39: Z (/ʒ/)
-    prior([(280.0, 95.0), (2600.0, 380.0), (3900.0, 480.0), (5500.0, 580.0)], None, VOICED_FRIC_AP, -4.0, 74.0, 0.0, FLAG_VOICED | FLAG_FRICATIVE),
+    prior([(280.0, 95.0), (2600.0, 380.0), (3900.0, 480.0), (5500.0, 580.0)], None, VOICED_FRIC_AP, -5.0, 70.0, 0.0, FLAG_VOICED | FLAG_FRICATIVE),
     // 40: C (/ç/ ja hi)
-    prior([(3100.0, 400.0), (4600.0, 500.0), (6400.0, 600.0), (8200.0, 700.0)], None, UNVOICED_FRIC_AP, -2.5, 74.0, 0.0, FLAG_FRICATIVE),
+    prior([(3100.0, 400.0), (4600.0, 500.0), (6400.0, 600.0), (8200.0, 700.0)], None, UNVOICED_FRIC_AP, -5.5, 70.0, 0.0, FLAG_FRICATIVE),
     // 41: p\ (/ɸ/ ja fu)
-    prior([(1350.0, 480.0), (2600.0, 600.0), (4400.0, 750.0), (6800.0, 850.0)], None, UNVOICED_FRIC_AP, -4.0, 74.0, 0.0, FLAG_FRICATIVE),
+    prior([(1350.0, 480.0), (2600.0, 600.0), (4400.0, 750.0), (6800.0, 850.0)], None, UNVOICED_FRIC_AP, -6.5, 70.0, 0.0, FLAG_FRICATIVE),
     // 42: x (es j)
-    prior([(1650.0, 380.0), (2950.0, 480.0), (4500.0, 600.0), (6600.0, 720.0)], None, UNVOICED_FRIC_AP, -3.0, 78.0, 0.0, FLAG_FRICATIVE),
+    prior([(1650.0, 380.0), (2950.0, 480.0), (4500.0, 600.0), (6600.0, 720.0)], None, UNVOICED_FRIC_AP, -5.5, 72.0, 0.0, FLAG_FRICATIVE),
     // 43: h
     prior([(750.0, 320.0), (1750.0, 420.0), (2950.0, 520.0), (4300.0, 650.0)], None, [0.75, 0.85, 0.92, 0.97, 1.0], -8.0, 68.0, 0.0, FLAG_FRICATIVE),
 
@@ -862,7 +862,7 @@ const CANONICAL_PRIORS: [PhonePriorSpec; 56] = [
     // 50: r\ (/ɹ/ en)
     prior([(420.0, 85.0), (1380.0, 140.0), (1780.0, 160.0), (3550.0, 250.0)], None, LIQUID_AP, -2.5, 68.0, 0.0, FLAG_VOICED),
     // 51: 4 (/ɾ/ ja r, es tap)
-    prior([(390.0, 95.0), (1680.0, 190.0), (2720.0, 240.0), (3780.0, 300.0)], None, [0.08, 0.16, 0.30, 0.50, 0.70], -4.5, 34.0, 0.0, FLAG_VOICED),
+    prior([(390.0, 95.0), (1680.0, 190.0), (2720.0, 240.0), (3780.0, 300.0)], None, [0.08, 0.16, 0.30, 0.50, 0.70], -3.0, 38.0, 0.0, FLAG_VOICED),
     // 52: rr (es trill)
     prior([(390.0, 90.0), (1680.0, 180.0), (2720.0, 230.0), (3780.0, 290.0)], None, [0.06, 0.14, 0.28, 0.48, 0.68], -3.0, 108.0, 0.0, FLAG_VOICED | FLAG_TRILL),
 

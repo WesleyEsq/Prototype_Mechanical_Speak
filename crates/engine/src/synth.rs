@@ -42,6 +42,7 @@ struct ResolvedEvent {
     is_plosive: bool,
     is_fricative: bool,
     is_trill: bool,
+    is_tap: bool,
 }
 
 /// Stateful mono `f32` PCM pull stream (`20 ms` frames, zero heap allocs in `render_frame`).
@@ -211,6 +212,7 @@ impl UtteranceStream {
                 is_plosive: resolved_phone.is_plosive,
                 is_fricative: resolved_phone.is_fricative,
                 is_trill: resolved_phone.is_trill,
+                is_tap: ev.phone.as_symbol() == "4",
             });
         }
 
@@ -486,17 +488,17 @@ impl UtteranceStream {
 
             if progress < closure_end {
                 if ev.is_voiced {
-                    target_gain = ev.gain_lin * 0.38;
+                    target_gain = ev.gain_lin * 0.22;
                     target_ap = [0.05, 0.85, 1.0, 1.0, 1.0];
                 } else {
                     target_gain = 0.0;
                     target_ap = [1.0; APERIODICITY_BANDS];
                 }
             } else if progress < burst_end {
-                smooth = 0.60;
-                target_gain = ev.gain_lin * 1.15;
+                smooth = 0.78;
+                target_gain = ev.gain_lin * if ev.is_voiced { 1.25 } else { 1.40 };
                 target_ap = if ev.is_voiced {
-                    [0.30, 0.80, 0.94, 1.0, 1.0]
+                    [0.25, 0.78, 0.94, 1.0, 1.0]
                 } else {
                     [0.80, 0.94, 0.98, 1.0, 1.0]
                 };
@@ -528,6 +530,15 @@ impl UtteranceStream {
             } else if progress < 0.46 {
                 smooth = 0.60;
                 target_gain = ev.gain_lin * 1.10;
+            }
+        } else if ev.is_tap {
+            // Alveolar tap (`4` /ɾ/): brisk tongue-tip contact dip followed by crisp release.
+            smooth = 0.68;
+            if progress >= 0.16 && progress < 0.60 {
+                target_gain = ev.gain_lin * 0.22;
+                target_ap = [0.18, 0.45, 0.68, 0.82, 0.92];
+            } else {
+                target_gain = ev.gain_lin * 0.92;
             }
         } else if ev.is_trill {
             // Spanish trill (`rr`): 28 Hz amplitude + aperiodicity modulation.

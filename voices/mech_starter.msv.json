@@ -7,9 +7,9 @@
   "sample_rate": 24000,
   "lsp_order": 24,
   "aperiodicity_bands": 5,
-  "deemph_coeff": 0.90,
+  "deemph_coeff": 0.56,
   "speaker": {
-    "f0_mean_hz": 245.0,
+    "f0_mean_hz": 252.0,
     "f0_min_hz": 160.0,
     "f0_max_hz": 520.0,
     "tract_warp": 0.0,
@@ -22,11 +22,11 @@
     "chassis_bw_hz": [140.0, 220.0],
     "chassis_mix": 0.26,
     "default_pitch_quantize": 0.35,
-    "default_jitter": 0.08,
-    "default_shimmer": 0.08,
-    "default_breathiness": 0.08,
-    "default_clarity": 0.65,
-    "default_metallic_resonance": 0.45
+    "default_jitter": 0.11,
+    "default_shimmer": 0.11,
+    "default_breathiness": 0.20,
+    "default_clarity": 0.55,
+    "default_metallic_resonance": 0.30
   },
   "phones": {
     "SIL": {
@@ -122,19 +122,23 @@
   },
   "coarticulation": {
     "manner_tau_ms": {
-      "vowel": 22.0,
-      "diphthong": 26.0,
-      "plosive": 10.0,
-      "affricate": 14.0,
-      "fricative": 14.0,
-      "nasal": 20.0,
-      "liquid": 24.0,
-      "glide": 22.0
+      "vowel": 16.0,
+      "diphthong": 20.0,
+      "plosive": 7.0,
+      "affricate": 10.0,
+      "fricative": 10.0,
+      "nasal": 14.0,
+      "liquid": 14.0,
+      "glide": 14.0
     },
     "diphones": []
   },
   "emotion_presets": {
-    "neutral": {},
+    "neutral": {
+      "speed": 0.96,
+      "tract_warp": 0.05,
+      "vibrato_depth": 0.18
+    },
     "robotic": {
       "pitch_quantize": 0.95,
       "metallic_resonance": 0.95,
@@ -142,15 +146,20 @@
       "breathiness": 0.0,
       "jitter": 0.0,
       "shimmer": 0.0,
+      "vibrato_depth": 0.0,
       "tract_warp": 0.06
     },
     "soft": {
-      "breathiness": 0.30,
-      "metallic_resonance": 0.05,
-      "clarity": 0.30,
-      "jitter": 0.12,
-      "shimmer": 0.12,
-      "tract_warp": -0.05
+      "speed": 0.94,
+      "pitch_shift_semitones": 0.4,
+      "pitch_quantize": 0.22,
+      "tract_warp": 0.05,
+      "clarity": 0.42,
+      "metallic_resonance": 0.14,
+      "vibrato_depth": 0.24,
+      "breathiness": 0.32,
+      "jitter": 0.14,
+      "shimmer": 0.14
     }
   }
 }

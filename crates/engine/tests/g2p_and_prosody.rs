@@ -272,3 +272,125 @@ fn english_cmudict_handles_irregular_words_and_stress() {
         "expected primary stress on /A/ in psychology: {psych:?}"
     );
 }
+
+#[test]
+fn function_words_are_destressed_in_spanish_and_english() {
+    let es = text_to_tokens("el sistema de claridad", Language::Es).expect("es");
+    // "el" and "de" are unstressed clitics; "sistema" and "claridad" carry primary stress.
+    let el_e = es.iter().find(|t| t.phone.as_symbol() == "e").expect("el");
+    assert_eq!(el_e.stress, Stress::Unstressed, "'el' must be unstressed: {es:?}");
+    let primary_count = es.iter().filter(|t| t.stress == Stress::Primary).count();
+    assert_eq!(primary_count, 2, "expected 2 primary stresses ('sistema', 'claridad'), got {primary_count}: {es:?}");
+
+    let en = text_to_tokens("the system of speech", Language::En).expect("en");
+    let primary_en = en.iter().filter(|t| t.stress == Stress::Primary).count();
+    assert_eq!(primary_en, 2, "expected 2 primary stresses ('system', 'speech'), got {primary_en}: {en:?}");
+}
+
+#[test]
+fn spanish_tap_r_has_audible_articulation_dip() {
+    let model = Arc::new(VoiceModel::from_json_str(STARTER_MODEL_JSON).expect("starter model"));
+    let params = ProsodyParams::resolve(&model, Some("neutral"), &ProsodyOverrides::default())
+        .expect("neutral");
+    let events = vec![
+        ms_engine::PhoneEvent {
+            phone: PhoneId::from_symbol("a").unwrap(),
+            duration_ms: 110.0,
+            f0_hz: 252.0,
+            gain_scale: 1.0,
+        },
+        ms_engine::PhoneEvent {
+            phone: PhoneId::from_symbol("4").unwrap(),
+            duration_ms: 40.0,
+            f0_hz: 252.0,
+            gain_scale: 1.0,
+        },
+        ms_engine::PhoneEvent {
+            phone: PhoneId::from_symbol("a").unwrap(),
+            duration_ms: 110.0,
+            f0_hz: 252.0,
+            gain_scale: 1.0,
+        },
+    ];
+    let mut stream = ms_engine::UtteranceStream::new(model, events, params).expect("stream");
+    let mut pcm = Vec::new();
+    let mut frame = [0.0_f32; 480];
+    while !stream.is_finished() {
+        let n = stream.render_frame(&mut frame);
+        pcm.extend_from_slice(&frame[..n]);
+    }
+
+    let rms = |slice: &[f32]| -> f32 {
+        (slice.iter().map(|&s| s * s).sum::<f32>() / slice.len().max(1) as f32).sqrt()
+    };
+    let vowel_rms = rms(&pcm[800..2200]);
+    // Find minimum 10 ms window RMS around the tap region (100..160 ms -> 2400..3840).
+    let tap_min = (2400..3600)
+        .step_by(60)
+        .map(|start| rms(&pcm[start..start + 240]))
+        .fold(f32::INFINITY, f32::min);
+    assert!(
+        tap_min < 0.60 * vowel_rms,
+        "expected distinct alveolar tap dip (< 0.60x vowel), got tap_min={tap_min:.4}, vowel_rms={vowel_rms:.4} (ratio={:.2})",
+        tap_min / vowel_rms.max(1e-6)
+    );
+}
+
+#[test]
+fn formant_f2_presence_is_clear_and_unmuffled_on_neutral_voice() {
+    let model = Arc::new(VoiceModel::from_json_str(STARTER_MODEL_JSON).expect("starter model"));
+    let params = ProsodyParams::resolve(&model, Some("neutral"), &ProsodyOverrides::default())
+        .expect("neutral");
+    let mut stream = synthesize_text(
+        model,
+        "Buenos días, el sistema de voz está listo para leer con claridad.",
+        Language::Es,
+        params,
+    )
+    .expect("synth");
+    let mut pcm = Vec::new();
+    let mut frame = [0.0_f32; 480];
+    while !stream.is_finished() {
+        let n = stream.render_frame(&mut frame);
+        pcm.extend_from_slice(&frame[..n]);
+    }
+
+    // Measure spectral energy in low (0..1 kHz) vs intelligibility presence (1..3.5 kHz) via DFT bins.
+    let fs = 24_000.0_f32;
+    let mut e_low = 0.0_f64;
+    let mut e_mid = 0.0_f64;
+    let win = 512usize;
+    let mut pos = 0usize;
+    while pos + win <= pcm.len() {
+        let seg = &pcm[pos..pos + win];
+        // Sample representative frequency bins across 0..1 kHz and 1..3.5 kHz.
+        for bin in 4..=21 {
+            let w = 2.0 * std::f32::consts::PI * (bin as f32) / (win as f32);
+            let (mut re, mut im) = (0.0_f64, 0.0_f64);
+            for (n, &x) in seg.iter().enumerate() {
+                let ang = w * (n as f32);
+                re += (x as f64) * (ang.cos() as f64);
+                im -= (x as f64) * (ang.sin() as f64);
+            }
+            e_low += re * re + im * im;
+        }
+        for bin in 22..=75 {
+            let w = 2.0 * std::f32::consts::PI * (bin as f32) / (win as f32);
+            let (mut re, mut im) = (0.0_f64, 0.0_f64);
+            for (n, &x) in seg.iter().enumerate() {
+                let ang = w * (n as f32);
+                re += (x as f64) * (ang.cos() as f64);
+                im -= (x as f64) * (ang.sin() as f64);
+            }
+            e_mid += re * re + im * im;
+        }
+        let _ = fs;
+        pos += 1024;
+    }
+
+    let presence_db = 10.0 * (e_mid / e_low.max(1e-12)).log10();
+    assert!(
+        presence_db > -9.5,
+        "F2/F3 intelligibility band (1..3.5 kHz) is too muffled relative to 0..1 kHz: {presence_db:.2} dB"
+    );
+}

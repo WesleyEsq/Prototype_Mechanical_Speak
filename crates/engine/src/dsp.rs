@@ -534,10 +534,10 @@ impl VoicedSource {
         self.prev_saw = saw;
 
         // Smooth glottal brightness control across the audible vocal spectrum:
-        // metallic_mix=0 -> warm round pulse (~750 Hz LP), metallic_mix=1 -> razor-crisp metallic edge.
+        // metallic_mix=0 -> warm yet clear F2/F3 (~1.8 kHz LP), metallic_mix=1 -> crisp metallic edge.
         // Mild gain trim keeps perceived loudness matched across soft/neutral/robotic presets.
         let mix = metallic_mix.clamp(0.0, 1.0);
-        let alpha = (0.82 - 0.74 * mix).clamp(0.08, 0.82);
+        let alpha = (0.62 - 0.56 * mix).clamp(0.06, 0.62);
         self.soft_lp = flush_subnormal(alpha * self.soft_lp + (1.0 - alpha) * impulse);
         let lp_norm = self.soft_lp * ((1.0 + 0.30 * alpha) / (1.0 - 0.30 * alpha)).sqrt();
 
