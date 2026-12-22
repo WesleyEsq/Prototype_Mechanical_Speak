@@ -1,0 +1,90 @@
+{
+  "format": "msv",
+  "version": 1,
+  "voice_id": "mech_starter_v1",
+  "display_name": "Mechanical Starter v1",
+  "base_lang": "en",
+  "sample_rate": 24000,
+  "lsp_order": 24,
+  "aperiodicity_bands": 5,
+  "deemph_coeff": 0.90,
+  "speaker": {
+    "f0_mean_hz": 245.0,
+    "f0_min_hz": 160.0,
+    "f0_max_hz": 520.0,
+    "tract_warp": 0.0,
+    "glottal_open_quotient": 0.55,
+    "spectral_tilt": -0.35,
+    "metallic_source_mix": 0.45,
+    "metallic_comb_gain": 0.28,
+    "metallic_comb_detune": 1.0,
+    "chassis_freqs_hz": [1650.0, 3150.0],
+    "chassis_bw_hz": [240.0, 360.0],
+    "chassis_mix": 0.18,
+    "default_pitch_quantize": 0.35,
+    "default_jitter": 0.08,
+    "default_shimmer": 0.08,
+    "default_breathiness": 0.12,
+    "default_clarity": 0.65,
+    "default_metallic_resonance": 0.55
+  },
+  "phones": {
+    "SIL": {
+      "observed": false,
+      "lsp_steady": [
+        0.1257, 0.2513, 0.3770, 0.5027, 0.6283, 0.7540,
+        0.8796, 1.0053, 1.1310, 1.2566, 1.3823, 1.5080,
+        1.6336, 1.7593, 1.8850, 2.0106, 2.1363, 2.2619,
+        2.3876, 2.5133, 2.6389, 2.7646, 2.8903, 3.0159
+      ],
+      "lsp_glide": null,
+      "aperiodicity": [1.0, 1.0, 1.0, 1.0, 1.0],
+      "gain_db": -60.0,
+      "base_duration_ms": 80.0,
+      "burst_duration_ms": 0.0,
+      "flags": []
+    },
+    "a": {
+      "observed": false,
+      "lsp_steady": [
+        0.1750, 0.2350, 0.3200, 0.4400, 0.5800, 0.7100,
+        0.8400, 0.9600, 1.1000, 1.2300, 1.3700, 1.5000,
+        1.6400, 1.7700, 1.9000, 2.0200, 2.1500, 2.2700,
+        2.3900, 2.5200, 2.6400, 2.7700, 2.8950, 3.0200
+      ],
+      "lsp_glide": null,
+      "aperiodicity": [0.02, 0.03, 0.08, 0.22, 0.40],
+      "gain_db": 0.0,
+      "base_duration_ms": 125.0,
+      "burst_duration_ms": 0.0,
+      "flags": ["voiced"]
+    }
+  },
+  "coarticulation": {
+    "manner_tau_ms": {
+      "vowel": 22.0,
+      "diphthong": 26.0,
+      "plosive": 10.0,
+      "affricate": 14.0,
+      "fricative": 14.0,
+      "nasal": 20.0,
+      "liquid": 24.0,
+      "glide": 22.0
+    },
+    "diphones": []
+  },
+  "emotion_presets": {
+    "neutral": {},
+    "robotic": {
+      "pitch_quantize": 0.90,
+      "metallic_resonance": 0.85,
+      "jitter": 0.02,
+      "shimmer": 0.02
+    },
+    "soft": {
+      "breathiness": 0.40,
+      "metallic_resonance": 0.20,
+      "clarity": 0.45
+    }
+  }
+}

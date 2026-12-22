@@ -1,0 +1,13 @@
+[package]
+name = "ms_cli"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+description = "Minimal WAV audition CLI for Mechanical_Speak"
+
+[[bin]]
+name = "ms_cli"
+path = "src/main.rs"
+
+[dependencies]
+ms_engine = { path = "../engine" }
