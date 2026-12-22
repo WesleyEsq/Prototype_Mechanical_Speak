@@ -7,10 +7,15 @@ use std::path::PathBuf;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use ms_fitter::align::{refine_clip_segments, run_stage2};
+use ms_fitter::analyze::{
+    estimate_5band_aperiodicity, estimate_f0_yin, extract_frame_lsp, load_stage3_features,
+    run_stage3,
+};
 use ms_fitter::corpus::{
     condition_audio, read_mono_wav, resample_windowed_sinc, run_stage1, write_pcm16_wav,
     CorpusClip, CorpusManifest, CorpusSegment,
 };
+use ms_engine::dsp::{lsp_to_lpc, poles_to_lsp};
 use ms_engine::Language;
 
 fn temp_project_dir(tag: &str) -> PathBuf {
@@ -347,6 +352,256 @@ fn stage2_locates_plosive_burst_peak_and_preserves_user_locked_boundaries() {
     // Direct helper check on refine_clip_segments.
     let direct = refine_clip_segments(&pcm, sr as u32, &corpus.clips[0].segments);
     assert_eq!(direct.len(), 2);
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn yin_f0_recovers_low_rei_and_high_pitch_and_rejects_noise() {
+    let sr = 24_000u32;
+    let win = 1024usize;
+    for &target_f0 in &[120.0_f32, 277.36_f32, 480.0_f32] {
+        // Multi-harmonic voiced signal (like Adachi Rei additive synthesis).
+        let frame: Vec<f32> = (0..win)
+            .map(|i| {
+                let t = i as f32 / sr as f32;
+                let mut v = 0.0_f32;
+                for h in 1..=6 {
+                    v += (2.0 * PI * target_f0 * h as f32 * t).sin() / (h as f32);
+                }
+                v * 0.4
+            })
+            .collect();
+        let (f0, periodicity, voiced) = estimate_f0_yin(&frame, sr);
+        assert!(voiced, "expected voiced at {target_f0} Hz (periodicity={periodicity})");
+        assert!(
+            (f0 - target_f0).abs() < 1.5,
+            "YIN F0 mismatch for {target_f0} Hz: got {f0:.2} Hz (periodicity={periodicity:.3})"
+        );
+    }
+
+    // White noise must be classified as unvoiced.
+    let mut rng = 0x9E37_79B9u32;
+    let noise: Vec<f32> = (0..win)
+        .map(|_| {
+            rng ^= rng << 13;
+            rng ^= rng >> 17;
+            rng ^= rng << 5;
+            ((rng as f32) / (u32::MAX as f32)) * 2.0 - 1.0
+        })
+        .collect();
+    let (_, _, voiced_noise) = estimate_f0_yin(&noise, sr);
+    assert!(!voiced_noise, "white noise must be unvoiced");
+}
+
+#[test]
+fn true_envelope_lpc_lsp_recovers_rei_style_deep_canyon_vowel_at_277hz() {
+    let sr = 24_000u32;
+    let order = 24usize;
+    // Adachi Rei-style /i/: low F1 (310 Hz), deep canyon in 1..2.5 kHz, bright F2/F3 (2900/3700 Hz).
+    let poles = [
+        (310.0_f32, 65.0_f32),
+        (2900.0, 110.0),
+        (3700.0, 140.0),
+        (4600.0, 180.0),
+    ];
+    let mut gt_lsp = [0.0_f32; 24];
+    poles_to_lsp(&poles, sr, order, &mut gt_lsp);
+    let mut gt_a = [0.0_f32; 24];
+    lsp_to_lpc(&gt_lsp, &mut gt_a);
+
+    // Excite 1 / A_gt(z) with a pure harmonic pulse train at F0 = 277.36 Hz (no noise).
+    let n = 2048usize;
+    let f0 = 277.36_f32;
+    let mut y = vec![0.0_f32; n];
+    for i in 0..n {
+        let t = i as f32 / sr as f32;
+        let mut exc = 0.0_f32;
+        let max_h = ((sr as f32 * 0.45) / f0) as usize;
+        for h in 1..=max_h {
+            exc += (2.0 * PI * f0 * h as f32 * t).cos();
+        }
+        exc /= (max_h as f32).sqrt();
+        let mut val = exc;
+        for k in 0..order {
+            if i > k {
+                val -= gt_a[k] * y[i - 1 - k];
+            }
+        }
+        y[i] = val;
+    }
+
+    let frame = &y[n - 960..n];
+    let est_lsp = extract_frame_lsp(frame, sr, order, Some(f0), 0.0);
+    assert_eq!(est_lsp.len(), order);
+    assert!(est_lsp.windows(2).all(|w| w[0] < w[1] && w[0] > 0.0 && w[1] < PI));
+
+    // Compare ground-truth vs recovered LPC log-magnitude spectral envelopes across 200..6000 Hz.
+    let mut est_a = [0.0_f32; 24];
+    lsp_to_lpc(&est_lsp, &mut est_a);
+
+    let eval_db = |a: &[f32], freq_hz: f32| -> f32 {
+        let w = 2.0 * PI * freq_hz / sr as f32;
+        let mut re = 1.0_f32;
+        let mut im = 0.0_f32;
+        for (k, &ak) in a.iter().enumerate() {
+            let ang = w * (k + 1) as f32;
+            re += ak * ang.cos();
+            im -= ak * ang.sin();
+        }
+        -10.0 * (re * re + im * im).max(1e-12).log10()
+    };
+
+    // Mean-normalize both curves (overall gain is stored separately in gain_db) and compute LSD.
+    let freqs: Vec<f32> = (200..=6000).step_by(50).map(|f| f as f32).collect();
+    let gt_vals: Vec<f32> = freqs.iter().map(|&f| eval_db(&gt_a, f)).collect();
+    let est_vals: Vec<f32> = freqs.iter().map(|&f| eval_db(&est_a, f)).collect();
+    let gt_mean = gt_vals.iter().sum::<f32>() / freqs.len() as f32;
+    let est_mean = est_vals.iter().sum::<f32>() / freqs.len() as f32;
+
+    let mse = gt_vals
+        .iter()
+        .zip(&est_vals)
+        .map(|(&g, &e)| {
+            let d = (e - est_mean) - (g - gt_mean);
+            d * d
+        })
+        .sum::<f32>()
+        / freqs.len() as f32;
+    let lsd_db = mse.sqrt();
+    assert!(
+        lsd_db < 3.0,
+        "True Envelope LPC->LSP LSD too high on 277 Hz Rei-style /i/: {lsd_db:.2} dB"
+    );
+}
+
+#[test]
+fn five_band_aperiodicity_separates_pure_harmonics_noise_and_mixed_excitation() {
+    let sr = 24_000u32;
+    let win = 960usize;
+    let f0 = 277.36_f32;
+
+    // 1. Pure additive harmonics (Adachi Rei vowel) -> near-zero aperiodicity in all voiced bands.
+    let pure_harm: Vec<f32> = (0..win)
+        .map(|i| {
+            let t = i as f32 / sr as f32;
+            let mut v = 0.0_f32;
+            let max_h = ((sr as f32 * 0.45) / f0) as usize;
+            for h in 1..=max_h {
+                v += (2.0 * PI * f0 * h as f32 * t).sin();
+            }
+            v / (max_h as f32).sqrt()
+        })
+        .collect();
+    let ap_harm = estimate_5band_aperiodicity(&pure_harm, sr, Some(f0));
+    for (b, &ap) in ap_harm.iter().enumerate() {
+        assert!(
+            ap < 0.08,
+            "pure harmonic band {b} must have low aperiodicity (< 0.08), got {ap:.3}"
+        );
+    }
+
+    // 2. Unvoiced broadband noise -> high aperiodicity across all 5 bands.
+    let mut rng = 0xCAFE_1234u32;
+    let noise: Vec<f32> = (0..win)
+        .map(|_| {
+            rng ^= rng << 13;
+            rng ^= rng >> 17;
+            rng ^= rng << 5;
+            ((rng as f32) / (u32::MAX as f32)) * 2.0 - 1.0
+        })
+        .collect();
+    let ap_noise = estimate_5band_aperiodicity(&noise, sr, None);
+    for (b, &ap) in ap_noise.iter().enumerate() {
+        assert!(ap > 0.90, "unvoiced band {b} expected > 0.90, got {ap:.3}");
+    }
+
+    // 3. Voiced fricative (harmonics below 2 kHz + high-passed noise above 3.5 kHz).
+    let mut mixed = vec![0.0_f32; win];
+    let mut prev_n = 0.0_f32;
+    for i in 0..win {
+        let t = i as f32 / sr as f32;
+        let mut h_sum = 0.0_f32;
+        for h in 1..=6 {
+            h_sum += (2.0 * PI * f0 * h as f32 * t).sin();
+        }
+        // Simple high-pass difference of white noise for upper bands.
+        let hp = noise[i] - prev_n;
+        prev_n = noise[i];
+        mixed[i] = 0.35 * h_sum + 0.45 * hp;
+    }
+    let ap_mixed = estimate_5band_aperiodicity(&mixed, sr, Some(f0));
+    assert!(
+        ap_mixed[0] < 0.20,
+        "voiced fricative Band 0 should be periodic (< 0.20), got {:.3}",
+        ap_mixed[0]
+    );
+    assert!(
+        ap_mixed[3] > 0.65 && ap_mixed[4] > 0.65,
+        "voiced fricative upper bands should be aperiodic (> 0.65), got {:?}",
+        ap_mixed
+    );
+}
+
+#[test]
+fn stage3_writes_and_reads_stage3_features_bin_checkpoint() {
+    let dir = temp_project_dir("stage3_checkpoint");
+    let sr = 24_000u32;
+    let pcm: Vec<f32> = (0..7200)
+        .map(|i| {
+            let t = i as f32 / sr as f32;
+            0.35 * (2.0 * PI * 277.36 * t).sin() + 0.20 * (2.0 * PI * 554.72 * t).sin()
+        })
+        .collect();
+    write_pcm16_wav(&dir.join("wav/a.wav"), sr, &pcm).expect("write wav");
+
+    let corpus = CorpusManifest {
+        format: "ms_corpus".to_owned(),
+        version: 1,
+        base_lang: Language::Ja,
+        sample_rate: sr,
+        clips: vec![CorpusClip {
+            id: "a_clip".to_owned(),
+            wav: "wav/a.wav".to_owned(),
+            segments: vec![CorpusSegment {
+                phone: "a".to_owned(),
+                start_ms: 10.0,
+                end_ms: 280.0,
+                steady_start_ms: None,
+                steady_end_ms: None,
+                user_locked: false,
+            }],
+        }],
+    };
+    fs::write(
+        dir.join("corpus.json"),
+        serde_json::to_string_pretty(&corpus).unwrap(),
+    )
+    .unwrap();
+
+    run_stage1(&dir).expect("stage1");
+    run_stage2(&dir).expect("stage2");
+    let summary = run_stage3(&dir).expect("stage3");
+    assert_eq!(summary.clips.len(), 1);
+    assert!(summary.clips[0].frames.len() >= 45);
+    assert!(dir.join("stage3_features.bin").is_file());
+
+    let loaded = load_stage3_features(&dir).expect("reload stage3_features.bin");
+    assert_eq!(loaded.sample_rate, sr);
+    assert_eq!(loaded.lsp_order, 24);
+    assert_eq!(loaded.clips.len(), 1);
+    assert_eq!(loaded.clips[0].frames.len(), summary.clips[0].frames.len());
+    // Median voiced F0 should match 277.36 Hz closely.
+    let mut voiced_f0: Vec<f32> = loaded.clips[0]
+        .frames
+        .iter()
+        .filter(|f| f.voiced && f.f0_hz > 0.0)
+        .map(|f| f.f0_hz)
+        .collect();
+    assert!(!voiced_f0.is_empty());
+    voiced_f0.sort_by(|a, b| a.total_cmp(b));
+    let med = voiced_f0[voiced_f0.len() / 2];
+    assert!((med - 277.36).abs() < 2.0, "expected ~277.36 Hz, got {med:.2}");
 
     let _ = fs::remove_dir_all(&dir);
 }

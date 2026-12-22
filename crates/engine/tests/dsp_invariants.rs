@@ -854,3 +854,127 @@ fn vibrato_jitter_shimmer_are_audible_and_deterministic() {
         "expected jitter/shimmer to measurably modulate sustained vowel"
     );
 }
+
+#[test]
+fn high_order_40_at_48khz_renders_sharp_deep_canyon_vowels_cleanly() {
+    let mut model = VoiceModel::from_json_str(STARTER_MODEL_JSON).expect("starter");
+    model.sample_rate = 48_000;
+    model.lsp_order = 40;
+    model.speaker.chassis_mix = 0.0; // Measure pure vocal-tract canyon without 1650 Hz chassis peak
+    model.phones.clear(); // Resolve dynamic 48 kHz order-40 canonical priors
+    model.validate().expect("lsp_order=40 at 48 kHz must validate");
+
+    let arc = Arc::new(model);
+    let mut params = ProsodyParams::from_speaker(&arc.speaker);
+    params.breathiness = 0.0;
+    params.jitter = 0.0;
+    params.shimmer = 0.0;
+    params.metallic_resonance = 0.6;
+    params.clarity = 0.5;
+
+    let events = vec![PhoneEvent {
+        phone: PhoneId::from_symbol("i").unwrap(),
+        duration_ms: 220.0,
+        f0_hz: 277.36,
+        gain_scale: 1.0,
+    }];
+    let mut stream = UtteranceStream::new(arc, events, params).expect("48k order-40 stream");
+    assert_eq!(stream.frame_samples(), 960);
+
+    let mut pcm = Vec::new();
+    let mut frame = [0.0_f32; 960];
+    while !stream.is_finished() {
+        let n = stream.render_frame(&mut frame);
+        pcm.extend_from_slice(&frame[..n]);
+    }
+    assert!(pcm.iter().all(|s| s.is_finite() && s.abs() <= 1.0));
+
+    let steady = &pcm[2400..8400];
+    let p_canyon = band_power(steady, 48_000.0, 1300.0, 2000.0) / 700.0;
+    let p_f2f3 = band_power(steady, 48_000.0, 2450.0, 4150.0) / 1700.0;
+    let contrast_db = 10.0 * (p_f2f3 / p_canyon.max(1e-12)).log10();
+    assert!(
+        contrast_db > 15.0,
+        "expected sharp /i/ F2/F3-vs-canyon PSD contrast (> 15.0 dB after deemph) at 48 kHz order 40, got {contrast_db:.2} dB"
+    );
+}
+
+#[test]
+fn voiced_source_phase_dispersion_reduces_spiky_crest_factor_and_keeps_flat_top_end() {
+    let sr = 24_000.0_f32;
+    let mut src = ms_engine::dsp::VoicedSource::with_sample_rate(24_000);
+    let mut out = Vec::with_capacity(9600);
+    for _ in 0..9600 {
+        out.push(src.next_sample(277.36, sr, 1.0));
+    }
+    let steady = &out[2400..];
+    let peak = steady.iter().fold(0.0_f32, |a, &x| a.max(x.abs()));
+    let rms = (steady.iter().map(|&x| x * x).sum::<f32>() / steady.len() as f32).sqrt();
+    let crest_db = 20.0 * (peak / rms.max(1e-6)).log10();
+    assert!(
+        crest_db < 15.8,
+        "expected all-pass phase dispersion to reduce spiky impulse crest (< 15.8 dB), got {crest_db:.2} dB"
+    );
+
+    // At metallic_mix = 1.0, high band (3..7 kHz) must stay near flat relative to low band (0.5..2 kHz).
+    let p_low = band_power(steady, sr, 500.0, 2000.0) / 1500.0;
+    let p_hi = band_power(steady, sr, 3000.0, 7000.0) / 4000.0;
+    let tilt_db = 10.0 * (p_hi / p_low.max(1e-12)).log10();
+    assert!(
+        tilt_db > -1.5,
+        "VoicedSource at mix=1.0 rolled off high frequencies too much: {tilt_db:.2} dB"
+    );
+}
+
+#[test]
+fn metallic_comb_reinforces_integer_harmonics_without_inharmonic_subharmonics() {
+    let mut model = VoiceModel::from_json_str(STARTER_MODEL_JSON).expect("starter");
+    model.speaker.metallic_comb_detune = 1.0;
+    model.speaker.metallic_comb_gain = 0.72;
+    let arc = Arc::new(model);
+
+    let mut params = ProsodyParams::from_speaker(&arc.speaker);
+    params.breathiness = 0.0;
+    params.jitter = 0.0;
+    params.shimmer = 0.0;
+    params.vibrato_depth = 0.0;
+    params.pitch_quantize = 0.0;
+    params.metallic_resonance = 0.90;
+
+    let f0 = 250.0_f32;
+    let events = vec![PhoneEvent {
+        phone: PhoneId::from_symbol("a").unwrap(),
+        duration_ms: 260.0,
+        f0_hz: f0,
+        gain_scale: 1.0,
+    }];
+    let mut stream = UtteranceStream::new(arc, events, params).expect("stream");
+    let mut pcm = Vec::new();
+    let mut frame = [0.0_f32; 480];
+    while !stream.is_finished() {
+        let n = stream.render_frame(&mut frame);
+        pcm.extend_from_slice(&frame[..n]);
+    }
+    // Exact integer number of 96-sample pitch periods (38 * 96 = 3648) avoids rectangular DFT leakage.
+    let steady = &pcm[1824..5472];
+
+    // Measure DFT energy right at true harmonics (6*F0 = 1500 Hz) vs inter-harmonic (5.5*F0 = 1375 Hz, 4.5*F0 = 1125 Hz).
+    let dft_power = |hz: f32| -> f32 {
+        let w = 2.0 * PI * hz / 24_000.0;
+        let (mut re, mut im) = (0.0_f64, 0.0_f64);
+        for (i, &x) in steady.iter().enumerate() {
+            let ang = (w * i as f32) as f64;
+            re += (x as f64) * ang.cos();
+            im -= (x as f64) * ang.sin();
+        }
+        ((re * re + im * im) / (steady.len() as f64)) as f32
+    };
+
+    let p_harm = dft_power(6.0 * f0) + dft_power(8.0 * f0);
+    let p_inter = dft_power(4.5 * f0) + dft_power(7.5 * f0);
+    let hnr_comb_db = 10.0 * (p_harm / p_inter.max(1e-12)).log10();
+    assert!(
+        hnr_comb_db > 24.0,
+        "expected clean harmonic purity (> 24 dB over 4.5/7.5*F0), got {hnr_comb_db:.2} dB"
+    );
+}

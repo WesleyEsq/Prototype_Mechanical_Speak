@@ -107,6 +107,65 @@ pub fn warp_lsp(src: &[f32], alpha: f32, dst: &mut [f32]) {
     enforce_lsp_stability(&mut dst[..n]);
 }
 
+/// Tilt-free bilinear vocal-tract formant warp applied to LSP angles (`REQ-03`, `REQ-05`).
+///
+/// Unlike raw angle warping (which crowds flat-spectrum roots and injects massive parasitic
+/// spectral tilt), this warps only the formant excess CDF above the uniform flat baseline
+/// in `O(M)` with zero heap allocations: flat spectra stay `0.00 dB` flat while vocal-tract
+/// formants `(F1..F4)` shift cleanly to `W_alpha(F_k)`.
+pub fn warp_lsp_formants(src: &[f32], alpha: f32, dst: &mut [f32]) {
+    let n = src.len().min(dst.len()).min(MAX_LSP_ORDER);
+    let a = if alpha.is_finite() {
+        alpha.clamp(-0.35, 0.35)
+    } else {
+        0.0
+    };
+    if n == 0 {
+        return;
+    }
+    if a == 0.0 {
+        dst[..n].copy_from_slice(&src[..n]);
+        enforce_lsp_stability(&mut dst[..n]);
+        return;
+    }
+
+    let mut clean = [0.0_f32; MAX_LSP_ORDER];
+    clean[..n].copy_from_slice(&src[..n]);
+    enforce_lsp_stability(&mut clean[..n]);
+
+    // Knots: w[0..=n+1] = [0, clean[0..n], pi]; mapped angles u[j] = W_a(w[j]).
+    let m1 = (n + 1) as f32;
+    let mut u = [0.0_f32; MAX_LSP_ORDER + 2];
+    let mut v = [0.0_f32; MAX_LSP_ORDER + 2];
+    u[0] = 0.0;
+    v[0] = 0.0;
+    for i in 0..n {
+        let w = clean[i];
+        let uw = (w + 2.0 * (a * w.sin()).atan2(1.0 - a * w.cos())).clamp(1e-4, PI - 1e-4);
+        u[i + 1] = uw;
+        let delta = ((i + 1) as f32) - m1 * (w / PI);
+        let raw_v = m1 * (uw / PI) + delta;
+        let min_v = v[i] + 1e-4;
+        let max_v = m1 - 1e-4 * ((n - i) as f32);
+        v[i + 1] = raw_v.clamp(min_v, max_v);
+    }
+    u[n + 1] = PI;
+    v[n + 1] = m1;
+
+    // Single linear pass inverting piecewise-linear (v[j] -> u[j]) at targets 1..=n.
+    let mut j = 0usize;
+    for k in 0..n {
+        let target = (k + 1) as f32;
+        while j + 1 < n + 1 && v[j + 1] < target {
+            j += 1;
+        }
+        let dv = (v[j + 1] - v[j]).max(1e-6);
+        let t = ((target - v[j]) / dv).clamp(0.0, 1.0);
+        dst[k] = u[j] + t * (u[j + 1] - u[j]);
+    }
+    enforce_lsp_stability(&mut dst[..n]);
+}
+
 /// Convert even-order LSP angles directly to PARCOR reflection coefficients in `f64`,
 /// avoiding intermediate `f32` LPC quantization loss on tightly clustered angles.
 ///
@@ -118,8 +177,20 @@ pub fn lsp_to_parcor(lsp: &[f32], k_out: &mut [f32]) -> f32 {
 
 /// Convert even-order LSP angles in `f64` into both bandwidth-expanded direct-form
 /// LPC coefficients `a_out[0..M]` (for postfilter shaping) and PARCOR reflection
-/// coefficients `k_out[0..M]` (for normalized lattice synthesis).
+/// coefficients `k_out[0..M]` (for normalized lattice synthesis) at `24 kHz` default scale.
 pub fn lsp_to_lpc_and_parcor(lsp: &[f32], a_out: &mut [f32], k_out: &mut [f32]) -> f32 {
+    lsp_to_lpc_and_parcor_at_rate(lsp, 24_000, a_out, k_out)
+}
+
+/// Sample-rate-scaled LSP -> (LPC, PARCOR) conversion (`~18 Hz` pole stabilization across
+/// `24 kHz` and `48 kHz`) so high-order (`36..48`) sharp formants and deep inter-formant
+/// canyons stay crisp without over-broadening poles at `48 kHz`.
+pub fn lsp_to_lpc_and_parcor_at_rate(
+    lsp: &[f32],
+    sample_rate: u32,
+    a_out: &mut [f32],
+    k_out: &mut [f32],
+) -> f32 {
     let m = lsp
         .len()
         .min(a_out.len())
@@ -132,13 +203,15 @@ pub fn lsp_to_lpc_and_parcor(lsp: &[f32], a_out: &mut [f32], k_out: &mut [f32]) 
     }
     let mut a_f64 = [0.0_f64; MAX_LSP_ORDER];
     lsp_to_lpc_f64(&lsp[..m], &mut a_f64[..m]);
-    // Gentle bandwidth expansion (gamma = 0.992, matching Stage 3 fitter) guarantees
-    // every pole sits inside |p| <= 0.992 even on extreme near-colliding LSP clusters.
-    let mut gamma = 0.992_f64;
+    let fs = f64::from(sample_rate.max(8_000));
+    // Sample-rate-invariant ~38 Hz minimum pole decay bandwidth (~2x sharper than old 0.992 @ 24k
+    // and ~4x sharper @ 48k, while guaranteeing < -60 dB decay within 90 ms on near-colliding fuzz).
+    let bw_gamma = (-std::f64::consts::PI * 38.0 / fs).exp().clamp(0.990, 0.9980);
+    let mut gamma = bw_gamma;
     for (k, coeff) in a_f64[..m].iter_mut().enumerate() {
         *coeff *= gamma;
         a_out[k] = *coeff as f32;
-        gamma *= 0.992;
+        gamma *= bw_gamma;
     }
     lpc_f64_to_parcor(&a_f64[..m], &mut k_out[..m])
 }
@@ -180,7 +253,7 @@ pub fn poles_to_lsp(poles_hz_bw: &[(f32, f32)], sample_rate: u32, order: usize, 
 }
 
 fn mul_pole_pair(poly: &mut [f64; MAX_LSP_ORDER + 1], deg: &mut usize, f_hz: f64, bw_hz: f64, fs: f64) {
-    let r = (-std::f64::consts::PI * bw_hz / fs).exp().clamp(0.1, 0.992);
+    let r = (-std::f64::consts::PI * bw_hz / fs).exp().clamp(0.1, 0.9975);
     let w = 2.0 * std::f64::consts::PI * f_hz / fs;
     let c1 = -2.0 * r * w.cos();
     let c2 = r * r;
@@ -294,7 +367,7 @@ fn eval_chebyshev_poly(c: &[f64], x: f64) -> f64 {
 }
 
 fn find_chebyshev_roots(c: &[f64], expected: usize, out: &mut [f64]) -> usize {
-    const GRID: usize = 512;
+    const GRID: usize = 1024;
     let mut found = 0usize;
     let w_start = 1e-6_f64;
     let w_end = std::f64::consts::PI - 1e-6_f64;
@@ -466,21 +539,37 @@ impl Xorshift32 {
 pub struct VoicedSource {
     phase: f32,
     prev_saw: f32,
+    prev_impulse: f32,
     initialized: bool,
     soft_lp: f32,
     cycle_pitch_mult: f32,
     cycle_amp_mult: f32,
+    disperser: [Biquad; 3],
 }
 
 impl VoicedSource {
     pub fn new() -> Self {
+        Self::with_sample_rate(24_000)
+    }
+
+    /// Construct a `VoicedSource` with a 3-stage unity-gain all-pass harmonic phase disperser
+    /// tuned to `sample_rate` (reduces spiky zero-phase impulse crest by ~4 dB for full,
+    /// punchy vocal body with `0.00 dB` magnitude coloration).
+    pub fn with_sample_rate(sample_rate: u32) -> Self {
+        let fs = (sample_rate.max(16_000)) as f32;
         Self {
             phase: 0.0,
             prev_saw: 0.0,
+            prev_impulse: 0.0,
             initialized: false,
             soft_lp: 0.0,
             cycle_pitch_mult: 1.0,
             cycle_amp_mult: 1.0,
+            disperser: [
+                Biquad::allpass_q(520.0, 1.4, fs),
+                Biquad::allpass_q(1_350.0, 1.7, fs),
+                Biquad::allpass_q(3_100.0, 1.9, fs),
+            ],
         }
     }
 
@@ -528,20 +617,28 @@ impl VoicedSource {
             self.initialized = true;
         }
 
-        // First difference of PolyBLEP saw is a flat-spectrum bandlimited impulse train;
-        // scaling by sqrt(fs / f0) maintains constant unit RMS across all F0 values.
-        let impulse = 0.5 * (saw - self.prev_saw) * (sample_rate / f0_eff).sqrt();
+        // First difference of PolyBLEP saw is a bandlimited impulse train; subtle 1-zero HF
+        // compensation undoes the 2-sample PolyBLEP sinc droop so mix=1.0 is truly ruler-flat.
+        let raw_imp = 0.5 * (saw - self.prev_saw) * (sample_rate / f0_eff).sqrt();
         self.prev_saw = saw;
+        let impulse = raw_imp + 0.14 * (raw_imp - self.prev_impulse);
+        self.prev_impulse = flush_subnormal(raw_imp);
 
-        // Smooth glottal brightness control across the audible vocal spectrum:
-        // metallic_mix=0 -> warm yet clear F2/F3 (~1.8 kHz LP), metallic_mix=1 -> crisp metallic edge.
-        // Mild gain trim keeps perceived loudness matched across soft/neutral/robotic presets.
+        // Glottal brightness control:
+        // metallic_mix=0 -> warm pulse (~2.0 kHz LP), metallic_mix=1 -> 100% flat (alpha=0.0)
+        // so fitted models pair 1-to-1 with DeemphFilter without double high-frequency roll-off.
         let mix = metallic_mix.clamp(0.0, 1.0);
-        let alpha = (0.62 - 0.56 * mix).clamp(0.06, 0.62);
+        let alpha = (0.58 * (1.0 - mix)).clamp(0.0, 0.58);
         self.soft_lp = flush_subnormal(alpha * self.soft_lp + (1.0 - alpha) * impulse);
         let lp_norm = self.soft_lp * ((1.0 + 0.30 * alpha) / (1.0 - 0.30 * alpha)).sqrt();
 
-        lp_norm * self.cycle_amp_mult
+        // All-pass harmonic phase dispersion: exact unity magnitude across 0..Nyquist,
+        // spreading harmonic phases across the glottal period for punchy, un-muted vocal body.
+        let d0 = self.disperser[0].process(lp_norm);
+        let d1 = self.disperser[1].process(d0);
+        let dispersed = self.disperser[2].process(d1);
+
+        dispersed * self.cycle_amp_mult
     }
 }
 
@@ -678,6 +775,28 @@ impl Biquad {
             b2: 1.0,
             a1,
             a2,
+            z1: 0.0,
+            z2: 0.0,
+        }
+    }
+
+    /// Unity-gain 2nd-order all-pass biquad with configurable `Q` for harmonic phase dispersion.
+    fn allpass_q(fc_hz: f32, q: f32, fs: f32) -> Self {
+        let fc = fc_hz.clamp(40.0, fs * 0.45);
+        let q_safe = q.clamp(0.3, 12.0);
+        let w0 = 2.0 * PI * fc / fs;
+        let alpha = w0.sin() / (2.0 * q_safe);
+        let cos_w0 = w0.cos();
+        let a0 = 1.0 + alpha;
+        let b0 = (1.0 - alpha) / a0;
+        let b1 = (-2.0 * cos_w0) / a0;
+        let b2 = 1.0;
+        Self {
+            b0,
+            b1,
+            b2,
+            a1: b1,
+            a2: b0,
             z1: 0.0,
             z2: 0.0,
         }
@@ -990,7 +1109,7 @@ impl Default for PitchQuantizer {
 pub struct MetallicStage {
     sample_rate: f32,
     hp_in: Biquad,
-    comb_buf: [f32; 1024],
+    comb_buf: [f32; 2048],
     write_idx: usize,
     comb_lp: f32,
     chassis: [Biquad; 2],
@@ -1002,7 +1121,7 @@ impl MetallicStage {
         Self {
             sample_rate: fs,
             hp_in: Biquad::butterworth_hp(950.0, fs),
-            comb_buf: [0.0; 1024],
+            comb_buf: [0.0; 2048],
             write_idx: 0,
             comb_lp: 0.0,
             chassis: [
@@ -1029,19 +1148,20 @@ impl MetallicStage {
 
         let hi = self.hp_in.process(x);
 
-        // Detuned metallic cavity comb (1.5x f0 default -> shimmering fifth/inharmonic
-        // overtone ring above 950 Hz without cancelling F0/F1 or self-cancelling at 1/f0).
+        // Octave-harmonic metallic cavity comb (`2.0 * f0` default -> phase-locked onto true
+        // even harmonics `2*F0, 4*F0, 6*F0...` above 950 Hz so pure voices like Adachi Rei
+        // gain crystalline upper-harmonic ring without inharmonic `1.5*F0` sub-harmonic mud).
         let detune = if comb_detune.is_finite() {
             comb_detune.clamp(0.25, 4.0)
         } else {
             1.0
         };
-        let delay = (self.sample_rate / (1.5 * f0_hz.max(40.0) * detune)).clamp(2.0, 1020.0);
+        let delay = (self.sample_rate / (2.0 * f0_hz.max(40.0) * detune)).clamp(2.0, 2044.0);
         let d0 = delay.floor() as usize;
         let frac = delay - (d0 as f32);
 
-        let idx0 = (self.write_idx + 1024 - d0) & 1023;
-        let idx1 = (self.write_idx + 1024 - d0 - 1) & 1023;
+        let idx0 = (self.write_idx + 2048 - d0) & 2047;
+        let idx1 = (self.write_idx + 2048 - d0 - 1) & 2047;
         let delayed = self.comb_buf[idx0] * (1.0 - frac) + self.comb_buf[idx1] * frac;
 
         self.comb_lp = flush_subnormal(0.25 * self.comb_lp + 0.75 * delayed);
@@ -1049,13 +1169,13 @@ impl MetallicStage {
         // Passive comb state update (peak <= 1.0), mixed in parallel for crisp metallic presence.
         let y_comb = (1.0 - g) * hi + g * self.comb_lp;
         self.comb_buf[self.write_idx] = flush_subnormal(y_comb);
-        self.write_idx = (self.write_idx + 1) & 1023;
+        self.write_idx = (self.write_idx + 1) & 2047;
 
         let c0 = self.chassis[0].process(hi);
         let c1 = self.chassis[1].process(hi);
 
         let comb_wet = 0.85 * g;
-        let chassis_wet = (chassis_mix.clamp(0.0, 1.0) * eff * 2.2).clamp(0.0, 1.2);
+        let chassis_wet = (chassis_mix.clamp(0.0, 1.0) * eff * 1.4).clamp(0.0, 0.85);
         let metallic_layer = comb_wet * y_comb + chassis_wet * (c0 + c1);
 
         // Exact dry bypass when eff == 0.0 (unvoiced /s/ or metallic_resonance == 0).

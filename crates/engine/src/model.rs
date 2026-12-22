@@ -13,7 +13,7 @@ pub const MAX_MODEL_BYTES: usize = 2_097_152;
 /// Minimum allowed even LSP order.
 pub const MIN_LSP_ORDER: usize = 12;
 /// Maximum allowed even LSP order (also sizes fixed DSP buffers in `UtteranceStream`).
-pub const MAX_LSP_ORDER: usize = 32;
+pub const MAX_LSP_ORDER: usize = 48;
 /// Fixed number of aperiodicity bands in model version 1.
 pub const APERIODICITY_BANDS: usize = 5;
 /// Maximum number of sparse diphone transition entries.

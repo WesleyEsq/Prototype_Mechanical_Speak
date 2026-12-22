@@ -5,6 +5,10 @@ edition.workspace = true
 rust-version.workspace = true
 description = "Offline stepwise voice-fitting pipeline for Mechanical_Speak"
 
+[[bin]]
+name = "ms_fit"
+path = "src/main.rs"
+
 [dependencies]
 ms_engine = { path = "../engine" }
 serde = { version = "1", features = ["derive"] }

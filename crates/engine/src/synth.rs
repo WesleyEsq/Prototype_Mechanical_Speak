@@ -4,9 +4,9 @@ use std::f32::consts::PI;
 use std::sync::Arc;
 
 use crate::dsp::{
-    enforce_lsp_stability, lsp_to_lpc_and_parcor, prepare_postfilter, soft_limit, warp_lsp,
-    DcBlocker, DeemphFilter, FiveBandBank, LatticeFilter, MetallicStage, PitchQuantizer,
-    PostFilter, VoicedSource, Xorshift32,
+    enforce_lsp_stability, lsp_to_lpc_and_parcor_at_rate, prepare_postfilter, soft_limit,
+    warp_lsp_formants, DcBlocker, DeemphFilter, FiveBandBank, LatticeFilter, MetallicStage,
+    PitchQuantizer, PostFilter, VoicedSource, Xorshift32,
 };
 use crate::error::EngineError;
 use crate::model::{PhoneId, ProsodyParams, VoiceModel, APERIODICITY_BANDS, MAX_LSP_ORDER};
@@ -147,7 +147,7 @@ impl UtteranceStream {
             };
 
             let mut warped_steady = [0.0_f32; MAX_LSP_ORDER];
-            warp_lsp(
+            warp_lsp_formants(
                 &resolved_phone.lsp_steady[..lsp_order],
                 total_warp,
                 &mut warped_steady[..lsp_order],
@@ -155,13 +155,13 @@ impl UtteranceStream {
 
             let warped_glide = resolved_phone.lsp_glide.map(|g| {
                 let mut dst = [0.0_f32; MAX_LSP_ORDER];
-                warp_lsp(&g[..lsp_order], total_warp, &mut dst[..lsp_order]);
+                warp_lsp_formants(&g[..lsp_order], total_warp, &mut dst[..lsp_order]);
                 dst
             });
 
             let lsp_diphone_out = diphone_out.map(|d| {
                 let mut dst = [0.0_f32; MAX_LSP_ORDER];
-                warp_lsp(&d.lsp_mid[..lsp_order], params.tract_warp, &mut dst[..lsp_order]);
+                warp_lsp_formants(&d.lsp_mid[..lsp_order], params.tract_warp, &mut dst[..lsp_order]);
                 dst
             });
 
@@ -231,8 +231,9 @@ impl UtteranceStream {
         let mut k_init = [0.0_f32; MAX_LSP_ORDER];
         let mut pf_a_num = [0.0_f32; MAX_LSP_ORDER];
         let mut pf_k_den = [0.0_f32; MAX_LSP_ORDER];
-        lsp_to_lpc_and_parcor(
+        lsp_to_lpc_and_parcor_at_rate(
             &init_lsp[..lsp_order],
+            sample_rate,
             &mut a_init[..lsp_order],
             &mut k_init[..lsp_order],
         );
@@ -287,7 +288,7 @@ impl UtteranceStream {
             voiced_gate_prev: 0.0,
             voiced_gate_curr: 0.0,
             pitch_quantizer,
-            voiced: VoicedSource::new(),
+            voiced: VoicedSource::with_sample_rate(sample_rate),
             rng: Xorshift32::new(0x4D53_0001),
             jitter_rng: Xorshift32::new(0x4D53_0002),
             periodic_bank: FiveBandBank::new(sample_rate),
@@ -337,8 +338,8 @@ impl UtteranceStream {
         let comb_gain = self.model.speaker.metallic_comb_gain;
         let comb_detune = self.model.speaker.metallic_comb_detune;
         let chassis_mix = self.model.speaker.chassis_mix;
-        let metallic_mix = (self.model.speaker.metallic_source_mix * 0.35
-            + 0.80 * metallic_res * (1.0 - 0.50 * self.params.breathiness))
+        let metallic_mix = (self.model.speaker.metallic_source_mix * 0.65
+            + 0.70 * metallic_res * (1.0 - 0.35 * self.params.breathiness))
             .clamp(0.0, 1.0);
         let jitter = self.params.jitter;
         let shimmer = self.params.shimmer;
@@ -562,8 +563,9 @@ impl UtteranceStream {
         enforce_lsp_stability(&mut self.cur_lsp[..self.lsp_order]);
 
         let mut a_tmp = [0.0_f32; MAX_LSP_ORDER];
-        lsp_to_lpc_and_parcor(
+        lsp_to_lpc_and_parcor_at_rate(
             &self.cur_lsp[..self.lsp_order],
+            self.model.sample_rate,
             &mut a_tmp[..self.lsp_order],
             &mut self.k_curr[..self.lsp_order],
         );
